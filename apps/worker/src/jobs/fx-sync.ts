@@ -39,7 +39,9 @@ const BACKFILL_LOOKBACK_DAYS = 4;
  * "quote":"EUR","rate":0.86}, ...]` — verified against the live API. Dates may
  * be earlier than requested (weekend/holiday fixings); the stored rows follow
  * the payload's own `date`, never the request window. Unknown additive fields
- * are tolerated (loose object).
+ * are tolerated (loose object). Crypto assets share the endpoint and may use
+ * ticker symbols longer than ISO 4217's three letters; those rows are ignored
+ * before the currency rows are validated.
  */
 const rateRowSchema = z.looseObject({
   date: isoDateString,
@@ -94,7 +96,17 @@ export function createFxSyncHandler(deps: JobDeps): JobHandler {
         "Frankfurter rates response was not valid JSON",
       );
     }
-    const parsed = responseSchema.safeParse(body);
+    const currencyRows = Array.isArray(body)
+      ? body.filter((row) => {
+          if (typeof row !== "object" || row === null || !("quote" in row)) {
+            return true;
+          }
+          return !(
+            typeof row.quote === "string" && /^[A-Z]{4,}$/.test(row.quote)
+          );
+        })
+      : body;
+    const parsed = responseSchema.safeParse(currencyRows);
     if (!parsed.success) {
       throw new TerminalJobError(
         `Malformed Frankfurter rates payload: ${parsed.error.message}`,

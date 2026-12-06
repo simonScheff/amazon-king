@@ -257,7 +257,8 @@ export interface ReadService {
    * ad-attributed royalty and the ad spend, all markets converted
    * per day into the workspace display currency. organic = max(0, total −
    * ad); profit = total − spend needs no book economics — only the split
-   * does.
+   * does. `postingRoyalty` separately sums actual KDP royalties by posting
+   * date for reconciliation with KDP's dashboard.
    */
   kdpDailyProfit(
     workspaceId: string,

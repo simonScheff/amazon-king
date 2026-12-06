@@ -39,9 +39,9 @@ import { countryNameForCode } from "../lib/marketplaces";
  * /kdp-history — phase 2 of docs/kdp-royalty-import-plan.md (decision 10):
  * the analytics surface for KDP royalty imports. Settings stays operational
  * (import button + log); the data lives here in URL-backed tabs: organic
- * data (daily ads + organic profit, total sales + the ad/organic sales
- * mix), the royalty trend, fulfillment time, and the per-sale transaction
- * browser.
+ * data (daily profitability with all-KDP and ads-only modes, total sales +
+ * the ad/organic sales mix), royalty trend, fulfillment time, and the
+ * per-sale transaction browser.
  */
 
 export const KDP_HISTORY_TABS = [
@@ -427,13 +427,11 @@ function TransactionsCard({ series }: { series: readonly KdpHistorySeries[] }) {
 }
 
 /**
- * Daily profitability of one month (ads + organic). The month selector lives
- * in the URL (?month=<first-of-month>) next to the book selector; options are
- * the imported months plus the current one (which shows the ad side only
- * until its KDP report lands). Unlike the rest of the page (KDP report
- * months by royalty posting date), this card buckets royalty by ORDER date —
- * the month filters the order month, so a sale's money lands next to the ad
- * spend that produced it.
+ * Daily profitability of one month. The month selector lives in the URL
+ * (?month=<first-of-month>) next to the book selector; options are the
+ * imported months plus the current one. The shared chart's all-KDP mode uses
+ * actual royalties by posting date, while ads-only mode uses estimated
+ * ad-attributed royalties; both subtract the day's ad spend.
  */
 function DailyProfitCard({
   month,
@@ -455,8 +453,8 @@ function DailyProfitCard({
   return (
     <Card>
       <CardHeader
-        title="Daily profit — ads + organic"
-        description="Real KDP royalty per order day against the day's ad spend, all markets converted into the workspace display currency. The ad/organic split is estimated; the profit is real money."
+        title="Daily profitability"
+        description="Daily royalty minus ad spend, with actual all-KDP and estimated ads-only modes. All markets are converted into the workspace display currency."
         action={
           <Select
             aria-label="Daily profit month"

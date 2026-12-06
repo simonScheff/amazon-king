@@ -148,8 +148,11 @@ To add a migration, use the `add-migration` skill.
   is the single-market variant: same filters and bucketing, grouped by
   currency with no conversion — the daily-profit endpoint uses it (with
   `dailySeries`/`overviewRoyaltySeries`) when a `country` is given, refusing
-  to merge differing currencies. Which days have KDP figures at all comes
-  from `listKdpImportPeriods` (in `kdp-royalty-imports.ts`): the
+  to merge differing currencies. Both functions accept `dateBasis: "royalty"`
+  (default `"order"`) to filter and bucket by `royalty_date` instead; the
+  daily-profit response uses that for its separate `postingRoyalty` total and
+  daily series, which reconcile with KDP's own posting-date view. Which days
+  have KDP figures at all comes from `listKdpImportPeriods` (in `kdp-royalty-imports.ts`): the
   `[period_start, period_end]` windows of the workspace's imports overlapping
   the requested range. A report downloaded mid-month ends at its generation
   date, so the daily-profit read leaves days past coverage null (unknown)

@@ -223,7 +223,7 @@ describe("kdp daily profit", () => {
     expect(dayOf(result, "2026-08-15").totalRoyalty).toBe("0.0000");
   });
 
-  it("buckets royalty by order date, not the later posting date", async () => {
+  it("keeps order-date profit separate from posting-date royalties", async () => {
     const { db, service } = setup();
     seedUsBook(db);
     seedEurRate(db);
@@ -262,6 +262,11 @@ describe("kdp daily profit", () => {
     });
     expect(august.kdpImported).toBe(true);
     expect(dayOf(august, "2026-08-02").totalRoyalty).toBe("0.0000");
+    expect(august.postingRoyalty.total).toBe("3.4300");
+    expect(
+      august.postingRoyalty.daily.find((day) => day.date === "2026-08-02"),
+    ).toEqual({ date: "2026-08-02", royalty: "3.4300" });
+    expect(july.postingRoyalty.total).toBe("0.0000");
   });
 
   it("reports an unimported month with null KDP figures", async () => {

@@ -44,10 +44,13 @@ import { kdpMarketplacesForCountry } from "./kdp-royalty.js";
  * dates never align perfectly, the same clamp the sales-mix chart
  * uses.
  * profit = total − spend is real money and needs no book economics; only the
- * ad/organic split does. A day only gets KDP figures when an import period
- * covers it (`listKdpImportPeriods`): a report downloaded mid-month ends at
- * its generation date, so later days are unknown (null), not zero-royalty
- * losses; within a covered period, a sale-free day is a real zero.
+ * ad/organic split does. The separate `postingRoyalty` response sums the same
+ * imported transactions by royalty_date and carries their covered-day total,
+ * so the UI can reconcile with KDP without mixing that basis into profit.
+ * A day only gets KDP figures when an import period covers it
+ * (`listKdpImportPeriods`): a report downloaded mid-month ends at its
+ * generation date, so later days are unknown (null), not zero-royalty losses;
+ * within a covered period, a sale-free day is a real zero.
  */
 
 const DAY_MS = 86_400_000;
@@ -137,6 +140,7 @@ export async function getKdpDailyProfit(
       ratesAvailable: false,
       economicsMissing: false,
       kdpImported: false,
+      postingRoyalty: { total: null, daily: [] },
       daily: [],
     };
   }
@@ -147,6 +151,7 @@ export async function getKdpDailyProfit(
   let spendByDate: Map<string, number>;
   let adRoyaltyByDate: Map<string, number | null>;
   let kdpByDate: Map<string, number>;
+  let postingKdpByDate: Map<string, number>;
   let economicsMissing: boolean;
   const importPeriodsPromise = kdpRoyaltyImports.listKdpImportPeriods(
     db,
@@ -155,35 +160,46 @@ export async function getKdpDailyProfit(
   );
 
   if (country === "all") {
-    const [dailyRows, royaltyRows, kdpRows] = await Promise.all([
-      dashboard.convertedDailySeries(
-        db,
-        profilePks,
-        start,
-        end,
-        displayCurrency,
-        bookPks,
-      ),
-      dashboard.convertedRoyaltySeries(
-        db,
-        profilePks,
-        start,
-        end,
-        displayCurrency,
-        bookPks,
-      ),
-      kdpSales.listKdpDailyRoyalty(db, workspaceId, {
-        start,
-        end,
-        bookPks,
-        marketplaces: null,
-        displayCurrency,
-      }),
-    ]);
+    const [dailyRows, royaltyRows, kdpRows, postingKdpRows] = await Promise.all(
+      [
+        dashboard.convertedDailySeries(
+          db,
+          profilePks,
+          start,
+          end,
+          displayCurrency,
+          bookPks,
+        ),
+        dashboard.convertedRoyaltySeries(
+          db,
+          profilePks,
+          start,
+          end,
+          displayCurrency,
+          bookPks,
+        ),
+        kdpSales.listKdpDailyRoyalty(db, workspaceId, {
+          start,
+          end,
+          bookPks,
+          marketplaces: null,
+          displayCurrency,
+        }),
+        kdpSales.listKdpDailyRoyalty(db, workspaceId, {
+          start,
+          end,
+          bookPks,
+          marketplaces: null,
+          displayCurrency,
+          dateBasis: "royalty",
+        }),
+      ],
+    );
     if (
       dailyRows.some((row) => row.ratesMissing) ||
       royaltyRows.some((row) => row.ratesMissing) ||
-      kdpRows.some((row) => row.ratesMissing)
+      kdpRows.some((row) => row.ratesMissing) ||
+      postingKdpRows.some((row) => row.ratesMissing)
     ) {
       throw conflict(
         "FX_RATES_INCOMPLETE",
@@ -204,23 +220,40 @@ export async function getKdpDailyProfit(
     kdpByDate = new Map(
       kdpRows.map((row) => [row.date, microsFromDecimalString(row.royalty)]),
     );
+    postingKdpByDate = new Map(
+      postingKdpRows.map((row) => [
+        row.date,
+        microsFromDecimalString(row.royalty),
+      ]),
+    );
     economicsMissing = royaltyRows.some((row) => row.economicsMissing);
   } else {
     // Single market: native currency, no conversion — the same posture as
     // the single-country dashboard summary. Rows stay per profile × date,
     // merged here after the currency check.
-    const [dailyRows, royaltyRows, kdpRows] = await Promise.all([
-      dashboard.dailySeries(db, profilePks, start, end, bookPks),
-      dashboard.overviewRoyaltySeries(db, profilePks, start, end, bookPks),
-      kdpSales.listKdpDailyRoyaltyNative(db, workspaceId, {
-        start,
-        end,
-        bookPks,
-        marketplaces: kdpMarketplacesForCountry(country),
-      }),
-    ]);
+    const [dailyRows, royaltyRows, kdpRows, postingKdpRows] = await Promise.all(
+      [
+        dashboard.dailySeries(db, profilePks, start, end, bookPks),
+        dashboard.overviewRoyaltySeries(db, profilePks, start, end, bookPks),
+        kdpSales.listKdpDailyRoyaltyNative(db, workspaceId, {
+          start,
+          end,
+          bookPks,
+          marketplaces: kdpMarketplacesForCountry(country),
+        }),
+        kdpSales.listKdpDailyRoyaltyNative(db, workspaceId, {
+          start,
+          end,
+          bookPks,
+          marketplaces: kdpMarketplacesForCountry(country),
+          dateBasis: "royalty",
+        }),
+      ],
+    );
     const currencies = new Set(
-      [...dailyRows, ...royaltyRows, ...kdpRows].map((row) => row.currency),
+      [...dailyRows, ...royaltyRows, ...kdpRows, ...postingKdpRows].map(
+        (row) => row.currency,
+      ),
     );
     if (currencies.size > 1) {
       throw conflict(
@@ -253,6 +286,14 @@ export async function getKdpDailyProfit(
       kdpByDate.set(
         row.date,
         (kdpByDate.get(row.date) ?? 0) + microsFromDecimalString(row.royalty),
+      );
+    }
+    postingKdpByDate = new Map();
+    for (const row of postingKdpRows) {
+      postingKdpByDate.set(
+        row.date,
+        (postingKdpByDate.get(row.date) ?? 0) +
+          microsFromDecimalString(row.royalty),
       );
     }
     economicsMissing = royaltyRows.some((row) => row.economicsMissing);
@@ -291,6 +332,21 @@ export async function getKdpDailyProfit(
     };
   });
 
+  const postingDaily = dayList(start, end).map((date) => ({
+    date,
+    royalty: covered(date)
+      ? microsToDecimalString(postingKdpByDate.get(date) ?? 0)
+      : null,
+  }));
+  const postingTotal = kdpImported
+    ? microsToDecimalString(
+        postingDaily.reduce(
+          (total, day) => total + microsFromDecimalString(day.royalty ?? "0"),
+          0,
+        ),
+      )
+    : null;
+
   return {
     start,
     end,
@@ -298,6 +354,7 @@ export async function getKdpDailyProfit(
     ratesAvailable: true,
     economicsMissing,
     kdpImported,
+    postingRoyalty: { total: postingTotal, daily: postingDaily },
     daily,
   };
 }

@@ -22,7 +22,6 @@ import {
   TREND_SERIES_COLORS,
   type TrendSeries,
 } from "../components/performance-trend-chart";
-import { DailyProfitChart } from "../components/daily-profit-chart";
 import { KdpDailyProfitChart } from "../components/kdp-daily-profit-chart";
 import { TopPerformers } from "../components/top-performers";
 import { Badge } from "../components/ui/badge";
@@ -318,18 +317,6 @@ export function OverviewPage() {
                 </CardBody>
               </Card>
 
-              {!summary.data.economicsMissing && (
-                <Card>
-                  <CardHeader title="Daily profitability" />
-                  <CardBody>
-                    <DailyProfitChart
-                      daily={summary.data.daily ?? []}
-                      currency={currency}
-                    />
-                  </CardBody>
-                </Card>
-              )}
-
               <OverviewKdpDailyProfitCard
                 start={summary.data.dateRange.start}
                 end={summary.data.dateRange.end}
@@ -594,15 +581,11 @@ function runProgressText(run: SyncRunSummary): string {
 }
 
 /**
- * Real-money daily profit (KDP royalty − ad spend, ads + organic) for the
- * summary's date range, so the card follows the page's shared timeframe with
- * no selector of its own. Unlike the estimated Daily profitability card it
- * renders even when book economics are missing — profit is real KDP money;
- * only the ad/organic split footnotes. The card follows the page's market
- * and the sidebar product filter: a specific market is answered in its
- * native currency, the all-market view converts into the workspace display
- * currency — so the header takes the response's currency, which can differ
- * from the summary's.
+ * Unified daily profitability for the summary's date range, with no selector
+ * of its own. All-KDP mode uses actual posting-date royalties minus daily ad
+ * spend; ads-only mode uses estimated ad-attributed royalties. The card
+ * follows the page's market and product filter, with native currency for one
+ * market and converted figures for all markets.
  */
 function OverviewKdpDailyProfitCard({
   start,
@@ -626,7 +609,7 @@ function OverviewKdpDailyProfitCard({
   return (
     <Card>
       <CardHeader
-        title="Daily profit — ads + organic"
+        title="Daily profitability"
         action={
           dailyProfit.data ? (
             <span className="text-xs text-zinc-500">

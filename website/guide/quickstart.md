@@ -46,11 +46,12 @@ your US market), and both selectors write their choice into the URL.
   **Currency** picker appears next to it while All markets is active.
 - **Six KPI cards** — Spend, Sales, Orders, ACoS, Est. royalty, and Est. ad
   profit. Clicking a card toggles its series on the trend charts.
-- **Daily performance chart** — spend, sales, and orders over the selected
-  range. A **daily profitability** chart appears once book economics exist,
-  and a **Daily profit — ads + organic** chart below it shows real KDP
-  royalty (ads + organic) against the day's ad spend over the same window —
-  it follows the country selector (a single market shows that market's
+- **Daily performance and profitability** — spend, sales, and orders over the
+  selected range, then one **Daily profitability** card with daily gain/loss
+  bars, ad spend, cumulative profit, and a period total. **All KDP royalties**
+  uses actual posting-date royalties for overall profit; **Ads only
+  (estimated)** uses ad-attributed royalties and excludes organic sales. The
+  card follows the country selector (a single market shows that market's
   native currency) and the product filter.
 - **Amber banner** — shown when advertised products have no economics yet.
   Profit-based numbers are withheld, not guessed, until you fill them in.
@@ -71,13 +72,15 @@ change center: every change set and its status),
 `/kdp-history` is the analytics surface for your KDP royalty imports, split
 into four tabs:
 
-- **Organic data** — the **Total sales — ads + organic** card: monthly unit
-  sales split into ad-attributed and organic copies, as headline stat tiles
-  plus a stacked bar chart over the full imported history. The grain is the
-  calendar month; the current month is marked **month to date** because its
-  KDP side is still incomplete. The book selector drives tiles and chart
-  together, and unit counts need no currency conversion. Until you import a
-  KDP report the page links to **Settings → KDP imports**.
+- **Organic data** — the unified **Daily profitability** card (all-KDP actual
+  profit or ads-only estimated profit, with daily spend and cumulative totals)
+  and **Total sales — ads + organic**, with monthly unit sales split into
+  ad-attributed and organic copies as headline stat tiles plus a stacked bar
+  chart over the full imported history. The sales-mix grain is the calendar
+  month; the current month is marked **month to date** because its KDP side is
+  still incomplete. The book selector drives tiles and charts together, and
+  unit counts need no currency conversion. Until you import a KDP report the
+  page links to **Settings → KDP imports**.
 - **Royalty trend** — net royalty per sale per book × market over time, each
   line labeled with its own currency (never converted or summed).
 - **Fulfillment** — median and average order→ship days per marketplace.

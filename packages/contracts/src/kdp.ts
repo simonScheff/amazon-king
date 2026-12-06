@@ -367,6 +367,13 @@ export const kdpDailyProfitDaySchema = z.object({
 });
 export type KdpDailyProfitDay = z.infer<typeof kdpDailyProfitDaySchema>;
 
+export const kdpPostingRoyaltyDaySchema = z.object({
+  date: isoDateSchema,
+  /** Actual KDP royalty on the posting date; null when no import covers it. */
+  royalty: decimalStringSchema.nullable(),
+});
+export type KdpPostingRoyaltyDay = z.infer<typeof kdpPostingRoyaltyDaySchema>;
+
 export const kdpDailyProfitSchema = z.object({
   /** Observed day range (echo of the resolved query, both ends inclusive). */
   start: isoDateSchema,
@@ -379,6 +386,12 @@ export const kdpDailyProfitSchema = z.object({
   economicsMissing: z.boolean(),
   /** False when no KDP import period overlaps the range. */
   kdpImported: z.boolean(),
+  /** Actual KDP royalties on KDP's posting-date basis, separate from profit. */
+  postingRoyalty: z.object({
+    /** Sum over import-covered days; null when no import/rates are available. */
+    total: decimalStringSchema.nullable(),
+    daily: z.array(kdpPostingRoyaltyDaySchema),
+  }),
   /** Every day of the range, ascending (capped at today). */
   daily: z.array(kdpDailyProfitDaySchema),
 });

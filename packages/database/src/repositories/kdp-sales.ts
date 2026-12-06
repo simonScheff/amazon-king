@@ -289,8 +289,10 @@ export async function listKdpSaleTransactions(
   };
 }
 
+export type KdpRoyaltyDateBasis = "order" | "royalty";
+
 export interface KdpDailyRoyaltyPoint {
-  /** Order date (ISO day). */
+  /** Selected order or royalty-posting date (ISO day). */
   date: string;
   /** Summed royalty converted into the display currency at each day's fixing. */
   royalty: string;
@@ -299,23 +301,15 @@ export interface KdpDailyRoyaltyPoint {
 }
 
 /**
- * Real KDP royalty summed per ORDER date, converted into one display
- * currency at each date's own fixing — the organic side of the /kdp-history
- * daily profit chart. Order date (not royalty posting date) keeps each
- * sale's royalty on the same day as the ad spend and estimated ad royalty
- * that produced it: posting lags 1–3 days behind the order, which otherwise
- * books the spend on one day and the money on another (phantom losses at an
- * import's tail, phantom organic windfalls just after). The trade-off: days
- * no longer match the KDP dashboard's own per-day (posting-date) view, and
- * an order whose royalty has not posted yet is absent until the next import.
- * Monthly aggregates elsewhere keep the royalty-month convention. The subselect
- * aliases order_date/currency to the shape the shared fxRateJoins expects;
- * the conversion convention (USD pivot, last fixing at or before the date,
- * never a silent 1:1) matches the converting dashboard queries.
- * Unlinked-ASIN rows (null book_id) are real money and included unless a
- * book filter is given. `marketplaces` (null = every market) restricts the
- * series to one market's KDP report marketplace strings, covering linked
- * and unlinked rows alike.
+ * Real KDP royalty summed per selected date basis, converted into one display
+ * currency at each date's own fixing. The default order-date basis keeps a
+ * sale's royalty next to the ad spend that produced it for the daily-profit
+ * chart. `dateBasis: "royalty"` instead reproduces KDP's posting-date daily
+ * view for reconciliation with its dashboard and reports. The subselect
+ * aliases the chosen date/currency to the shape the shared fxRateJoins expects;
+ * conversion uses the USD pivot and last fixing at or before that date, never
+ * a silent 1:1. Unlinked-ASIN rows are included unless a book filter is given;
+ * `marketplaces` restricts linked and unlinked rows alike.
  */
 export async function listKdpDailyRoyalty(
   db: Db,
@@ -328,8 +322,12 @@ export async function listKdpDailyRoyalty(
     /** KDP report marketplace strings; null sums every market. */
     marketplaces: readonly string[] | null;
     displayCurrency: string;
+    /** Date used for filtering and bucketing; defaults to the order date. */
+    dateBasis?: KdpRoyaltyDateBasis;
   },
 ): Promise<KdpDailyRoyaltyPoint[]> {
+  const dateColumn =
+    filter.dateBasis === "royalty" ? "royalty_date" : "order_date";
   const result = await db.query<{
     metric_date: string;
     royalty: string;
@@ -341,10 +339,10 @@ export async function listKdpDailyRoyalty(
               (dr.rate is null or nr.rate is null) and m.royalty <> 0
             ), false) as rates_missing
      from (
-       select order_date as metric_date, royalty, currency
+       select ${dateColumn} as metric_date, royalty, currency
        from kdp_sale_transactions
        where workspace_id = $1
-         and order_date between $2 and $3
+         and ${dateColumn} between $2 and $3
          and ($4::bigint[] is null or book_id = any($4))
          and ($5::text[] is null or marketplace = any($5))
      ) m
@@ -368,7 +366,7 @@ export async function listKdpDailyRoyalty(
 }
 
 export interface KdpDailyRoyaltyNativePoint {
-  /** Order date (ISO day). */
+  /** Selected order or royalty-posting date (ISO day). */
   date: string;
   /** Summed royalty in the row's own currency — no conversion. */
   royalty: string;
@@ -376,9 +374,9 @@ export interface KdpDailyRoyaltyNativePoint {
 }
 
 /**
- * Single-market variant of `listKdpDailyRoyalty`: the same order-date
- * bucketing and the same book/marketplace filters, but grouped by currency
- * with no FX conversion — a specific market's figures stay native, like the
+ * Single-market variant of `listKdpDailyRoyalty`: the same selectable date
+ * basis and book/marketplace filters, but grouped by currency with no FX
+ * conversion — a specific market's figures stay native, like the
  * single-country dashboard summary. The caller refuses to merge differing
  * currencies.
  */
@@ -392,23 +390,27 @@ export async function listKdpDailyRoyaltyNative(
     bookPks: readonly bigint[] | null;
     /** KDP report marketplace strings; null sums every market. */
     marketplaces: readonly string[] | null;
+    /** Date used for filtering and bucketing; defaults to the order date. */
+    dateBasis?: KdpRoyaltyDateBasis;
   },
 ): Promise<KdpDailyRoyaltyNativePoint[]> {
+  const dateColumn =
+    filter.dateBasis === "royalty" ? "royalty_date" : "order_date";
   const result = await db.query<{
     metric_date: string;
     royalty: string;
     currency: string;
   }>(
-    `select order_date::text as metric_date,
+    `select ${dateColumn}::text as metric_date,
             round(sum(royalty), 4)::text as royalty,
             currency
      from kdp_sale_transactions
      where workspace_id = $1
-       and order_date between $2 and $3
+       and ${dateColumn} between $2 and $3
        and ($4::bigint[] is null or book_id = any($4))
        and ($5::text[] is null or marketplace = any($5))
-     group by order_date, currency
-     order by order_date`,
+     group by ${dateColumn}, currency
+     order by ${dateColumn}`,
     [
       workspaceId,
       filter.start,

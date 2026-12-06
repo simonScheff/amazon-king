@@ -680,13 +680,10 @@ The individual stored sale rows, newest order date first.
 ### `GET /api/kdp/daily-profit?month&start&end&books&country`
 
 Daily profitability over a calendar month or an explicit day range — the
-organic tab's "Daily profit" chart and the overview card (which passes the
-page's shared timeframe window, market, and product filter). Per ORDER day
-(so a sale's royalty lands on the same day as the ad spend that produced it;
-KDP posts royalties 1–3 days after the order, and the KDP dashboard's own
-per-day view uses those posting dates): the ad spend and estimated
-ad-attributed royalty next
-to the real summed KDP royalty (organic included). The all-market view
+shared chart on the organic tab and overview (the overview passes the page's
+timeframe, market, and product filter). Its all-KDP mode uses actual
+posting-date royalties; ads-only mode uses estimated ad-attributed royalties.
+Both subtract the same day's ad spend. The all-market view
 (absent `country`) converts every market per
 day into the workspace display currency (same USD-pivot convention as the
 all-market dashboard summary); a specific `country` scopes both sides to
@@ -701,8 +698,13 @@ that market in its native currency, with no conversion.
   never needs FX rates; mixing currencies within it is a `409
   MIXED_CURRENCY`.
 - Response `200`: `{ start, end, currency, ratesAvailable, economicsMissing,
-  kdpImported, daily }` with days of `{ date, adSpend, adRoyalty,
-  organicRoyalty, totalRoyalty, profit }`, zero-filled over the observed
+  kdpImported, postingRoyalty, daily }`. `postingRoyalty` is the separate
+  KDP-reconciliation view: `{ total, daily }`, where each daily entry is
+  `{ date, royalty }` grouped by **royalty posting date** and `total` sums only
+  import-covered days (null when no import or FX rates are available). The
+  profit `daily` series keeps its order-date basis and contains `{ date,
+  adSpend, adRoyalty, organicRoyalty, totalRoyalty, profit }`, zero-filled
+  over the observed
   range (capped at today). `organicRoyalty = max(0, totalRoyalty −
   adRoyalty)` — ad-driven sales are in the KDP total too, so the clamp avoids
   double counting; `profit = totalRoyalty − adSpend` is real money and works

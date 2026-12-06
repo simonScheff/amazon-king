@@ -2239,10 +2239,13 @@ export class FakeDb {
           ),
       },
       {
-        // Daily KDP royalty by order date, converted per day
+        // Daily KDP royalty by order or posting date, converted per day
         // (listKdpDailyRoyalty).
-        match: "select order_date as metric_date, royalty, currency",
-        handle: (p, db) => {
+        match: "as metric_date, royalty, currency from kdp_sale_transactions",
+        handle: (p, db, text) => {
+          const dateColumn = text.includes("select royalty_date as metric_date")
+            ? "royalty_date"
+            : "order_date";
           const start = String(p[1]);
           const end = String(p[2]);
           const bookPks = p[3] as string[] | null;
@@ -2253,7 +2256,7 @@ export class FakeDb {
             { royalty: number; missing: boolean }
           >();
           for (const row of t.kdpSaleTransactions) {
-            const date = dateOnly(row.order_date);
+            const date = dateOnly(row[dateColumn]);
             if (
               row.workspace_id !== p[0] ||
               date < start ||
@@ -2290,15 +2293,21 @@ export class FakeDb {
       {
         // Single-market variant: daily KDP royalty grouped by currency with
         // no conversion (listKdpDailyRoyaltyNative).
-        match: "select order_date::text as metric_date,",
-        handle: (p) => {
+        match:
+          "round(sum(royalty), 4)::text as royalty, currency from kdp_sale_transactions",
+        handle: (p, _db, text) => {
+          const dateColumn = text.includes(
+            "select royalty_date::text as metric_date",
+          )
+            ? "royalty_date"
+            : "order_date";
           const start = String(p[1]);
           const end = String(p[2]);
           const bookPks = p[3] as string[] | null;
           const marketplaces = p[4] as string[] | null;
           const byDateCurrency = new Map<string, number>();
           for (const row of t.kdpSaleTransactions) {
-            const date = dateOnly(row.order_date);
+            const date = dateOnly(row[dateColumn]);
             if (
               row.workspace_id !== p[0] ||
               date < start ||

@@ -150,6 +150,10 @@ const DAILY_PROFIT: KdpDailyProfit = {
   ratesAvailable: true,
   economicsMissing: false,
   kdpImported: true,
+  postingRoyalty: {
+    total: "8.0000",
+    daily: [{ date: "2026-08-25", royalty: "8.0000" }],
+  },
   daily: [
     {
       date: "2026-08-01",
@@ -382,14 +386,22 @@ describe("KdpHistoryPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders the daily profit card on the organic tab", () => {
+  it("renders the unified profitability card on the organic tab", () => {
     render(<KdpHistoryPage />);
 
+    expect(screen.getByText("Daily profitability")).toBeInTheDocument();
     expect(
-      screen.getByText("Daily profit — ads + organic"),
+      screen.getByRole("figure", {
+        name: "Daily profitability chart — all KDP royalties",
+      }),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText("Daily profit chart")).toBeInTheDocument();
     expect(screen.getByLabelText("Daily profit month")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Daily profit — ads + organic"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("KDP royalties — posting date"),
+    ).not.toBeInTheDocument();
     // All books selected: no book filter on the query.
     expect(mocks.dailyProfitParams.at(-1)).toEqual({
       month: expect.any(String),
@@ -434,6 +446,10 @@ describe("KdpHistoryPage", () => {
     mocks.dailyProfit = {
       ...DAILY_PROFIT,
       kdpImported: false,
+      postingRoyalty: {
+        total: null,
+        daily: [{ date: "2026-08-01", royalty: null }],
+      },
       daily: [
         {
           date: "2026-08-01",
@@ -448,7 +464,7 @@ describe("KdpHistoryPage", () => {
     render(<KdpHistoryPage />);
 
     expect(
-      screen.getByText(/No KDP import for this month/),
+      screen.getByText(/No KDP report is imported for this period/),
     ).toBeInTheDocument();
   });
 });

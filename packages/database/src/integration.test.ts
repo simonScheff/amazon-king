@@ -3382,6 +3382,25 @@ describeIf("integration (TEST_DATABASE_URL)", () => {
       { date: "2026-08-10", royalty: "3.5000", ratesMissing: false },
     ]);
 
+    // The posting-date basis reconciles with KDP's own month and daily view:
+    // the July-31 order belongs to August here, not July.
+    expect(
+      await listKdpDailyRoyalty(pool, workspaceId, {
+        start: "2026-07-01",
+        end: "2026-08-31",
+        bookPks: null,
+        marketplaces: null,
+        displayCurrency: "USD",
+        dateBasis: "royalty",
+      }),
+    ).toEqual([
+      { date: "2026-07-22", royalty: "7.0000", ratesMissing: false },
+      { date: "2026-07-25", royalty: "2.2000", ratesMissing: false },
+      { date: "2026-07-26", royalty: "3.5000", ratesMissing: false },
+      { date: "2026-08-02", royalty: "3.5000", ratesMissing: false },
+      { date: "2026-08-13", royalty: "3.5000", ratesMissing: false },
+    ]);
+
     // The book and marketplace filters are lists: a book filter drops the
     // unlinked row, a marketplace the workspace never sold in matches
     // nothing.
@@ -3423,6 +3442,21 @@ describeIf("integration (TEST_DATABASE_URL)", () => {
       { date: "2026-07-22", royalty: "3.5000", currency: "USD" },
       { date: "2026-07-31", royalty: "3.5000", currency: "USD" },
       { date: "2026-08-10", royalty: "3.5000", currency: "USD" },
+    ]);
+    expect(
+      await listKdpDailyRoyaltyNative(pool, workspaceId, {
+        start: "2026-07-01",
+        end: "2026-08-31",
+        bookPks: null,
+        marketplaces: ["Amazon.com"],
+        dateBasis: "royalty",
+      }),
+    ).toEqual([
+      { date: "2026-07-22", royalty: "7.0000", currency: "USD" },
+      { date: "2026-07-25", royalty: "2.2000", currency: "USD" },
+      { date: "2026-07-26", royalty: "3.5000", currency: "USD" },
+      { date: "2026-08-02", royalty: "3.5000", currency: "USD" },
+      { date: "2026-08-13", royalty: "3.5000", currency: "USD" },
     ]);
 
     // The transactions month filter is the KDP report month (royalty_date).

@@ -145,31 +145,28 @@ capped at 1000 with a 500 default, newest order date first, book title joined
 in when linked) returning `{ transactions, total }` — one page plus the
 filtered total across all pages, which drives the table's pagination.
 `GET /api/kdp/daily-profit` (`month` first-of-month ISO XOR a ≤ 93-day
-`start`/`end` range, optional `books` list and `country`)
-serves the organic tab's daily profit chart and the overview card: per ORDER
-day (so a sale's royalty lands next to the spend that produced it — royalty
-posting lags 1–3 days behind the order; the KDP dashboard's own per-day view
-uses posting dates, so days differ from it),
-the ad spend and estimated ad-attributed royalty (the converting dashboard
-queries) next to the real summed KDP royalty (`listKdpDailyRoyalty` over the
-verbatim transactions, unlinked-ASIN rows included unless a book filter is
-given). The all-market view (absent `country`) converts per day into the
-workspace display currency —
-empty `fx_rates` returns `ratesAvailable: false`, partial coverage a 409
-`FX_RATES_INCOMPLETE`; a specific `country` scopes both sides to that market
-(KDP side by KDP report marketplace strings, so unlinked rows match too) and
-answers in its native currency via the non-converting series
-(`dailySeries`/`overviewRoyaltySeries`/`listKdpDailyRoyaltyNative`), with a
-409 `MIXED_CURRENCY` if currencies disagree — the single-country summary's
-posture.
-organic = max(0, total − ad) avoids double counting
-ad-driven sales; profit = total − spend needs no book economics — only the
-split does (`economicsMissing` flags days without it). Days are zero-filled
-over the month, the current month capped at today, but a day gets KDP figures
-only when an import period covers it (`listKdpImportPeriods` — a report
-downloaded mid-month ends at its generation date, so later days are unknown
-nulls, not zero-royalty losses); a range no import overlaps returns null KDP
-figures with `kdpImported: false`.
+`start`/`end` range, optional `books` list and `country`) feeds the shared
+**Daily profitability** card on the organic tab and overview. Its two client
+modes use separate response fields: all-KDP mode uses `postingRoyalty.daily`,
+actual imported royalties by `royalty_date`; ads-only mode uses
+`daily[].adRoyalty`, estimated ad-attributed royalties on ad metric dates.
+Both subtract `daily[].adSpend` client-side. `daily` also retains the
+order-date `totalRoyalty`/`organicRoyalty`/`profit` contract, with
+`organicRoyalty = max(0, totalRoyalty − adRoyalty)` and
+`economicsMissing` flagging incomplete estimates.
+
+The KDP side reads verbatim transactions, including unlinked ASINs unless a
+book filter is given. `postingRoyalty` comes from `listKdpDailyRoyalty` with
+`dateBasis: "royalty"` and its total sums covered days only. The all-market
+view converts per day into the workspace display currency: empty `fx_rates`
+returns `ratesAvailable: false`, partial coverage a 409
+`FX_RATES_INCOMPLETE`. A specific country scopes both sides to that market
+(KDP side by report marketplace strings) and answers in native currency via
+`dailySeries`/`overviewRoyaltySeries`/`listKdpDailyRoyaltyNative`, with 409
+`MIXED_CURRENCY` if currencies disagree. Days are zero-filled over the range,
+capped at today, but KDP figures exist only where an import period covers the
+date (`listKdpImportPeriods`); uncovered days are null, not zero-royalty
+losses. No overlapping import gives `kdpImported: false`.
 
 ## Campaign creation
 

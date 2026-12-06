@@ -178,49 +178,41 @@ tiles and chart together; the current month carries a "month to date" badge
 (`currentMonth()` helper) because its KDP side is incomplete. Units are
 counts, so summing across books and markets needs no FX conversion.
 
-## Daily profit card
+## Daily profitability card
 
-The **Organic data** tab leads with the "Daily profit — ads + organic" card
-(`DailyProfitCard` inline in `src/routes/kdp-history.tsx`, chart in
-`src/components/kdp-daily-profit-chart.tsx`): one calendar month of per-day
-profitability from `useKdpDailyProfit({ month, books })` →
-`GET /api/kdp/daily-profit`. The same card also renders on the **overview**
-(`OverviewKdpDailyProfitCard` in `src/routes/overview.tsx`, directly under
-the estimated Daily profitability card): there it has no selector of its own
-and follows the page's shared timeframe by passing the summary's
-`dateRange` as `useKdpDailyProfit({ start, end, books, country })` — the
-endpoint takes a
-`month` XOR a `start`/`end` range (≤ 93 days), a `books` list (the sidebar
-product filter, single-entry from the `/kdp-history` `?book=` selector), and
-an optional `country`. The query key carries month,
-start, end, books, and country or the cache would serve another view's numbers.
-Stacked bars show the royalty split — estimated ad-attributed (`#a078ff`)
-and real organic (`#34d399`, per day `max(0, total − ad)`, the same clamp as
-the sales mix) — against the day's ad spend (red line) and a cumulative
-profit line (`#d0bcff`, built client-side by `buildDailyProfitPoints`). The
-all-market view converts every market per day into the workspace display
-currency — the endpoint owns the FX conversion (same USD-pivot convention
-as `country=all` on the summary) and can answer `ratesAvailable: false`
-(empty state) or 409 `FX_RATES_INCOMPLETE`; a specific market is answered in
-its native currency with no conversion, mirroring the single-country
-summary. profit = real KDP royalty −
-spend needs no book economics; only the ad/organic split does (missing
-economics drop the split with a footnote, profit stays), so the overview
-card renders even when `economicsMissing` hides the estimated card. Days no
-import period covers (a range never imported, or past a mid-month report's
-generation date) return null KDP figures: the tooltip reads "No KDP data
-yet" and the cumulative line carries forward, rather than booking the day's
-spend as a loss. A month
-without a KDP import shows the estimated ad side only, footnoted. On the
-overview the card follows the country selector and the sidebar product
-filter, and the header notes "‹market› · in ‹currency›" from the response's
-currency, which can differ from the summary's. On `/kdp-history` the
-URL-backed `?month=` selector
-(first-of-month ISO, validated in `src/router.tsx`) sits in the card header;
-options are the imported months plus the current one (default current, which
-shows the ad side only until its report lands), and the page's `?book=`
-selector filters the card too (single book; the page has no market
-selector).
+The **Organic data** tab and the **overview** share one "Daily profitability"
+card (`KdpDailyProfitChart` in
+`src/components/kdp-daily-profit-chart.tsx`), fed by `useKdpDailyProfit` →
+`GET /api/kdp/daily-profit`. The old stacked ad/organic chart, the separate
+estimated-only overview chart, and the separate posting-date chart were
+removed; do not reintroduce competing profit views.
+
+A two-button group switches the whole chart between **All KDP royalties** and
+**Ads only (estimated)**:
+
+- All KDP uses `postingRoyalty.daily`: actual imported KDP royalties by
+  `royalty_date`, minus the same day's ad spend. Days no import covers are
+  unknown, never zero, and the cumulative line carries forward.
+- Ads only uses `daily[].adRoyalty`: estimated ad-attributed royalties on ad
+  metric dates, minus daily ad spend. Missing economics leave those days
+  unknown. Organic royalties are excluded, not treated as a separate profit
+  stream with its own spend allocation.
+
+Both modes show green/red daily-profit bars, an orange ad-spend line, a
+purple cumulative-profit line, a period-profit total, and an accessible table
+with each day's royalty, spend, daily profit, and cumulative profit.
+`buildDailyProfitPoints(data, mode)` is the single calculation path for all
+of them. The default is all KDP when an import overlaps the range, otherwise
+ads only.
+
+On `/kdp-history`, `DailyProfitCard` passes `{ month, books }`; the URL-backed
+`?month=` selector sits in the card header and `?book=` supplies one book. On
+the overview, `OverviewKdpDailyProfitCard` passes the summary's `start`/`end`,
+the sidebar `books`, and the selected `country`, so it replaces the former
+estimated-only card directly under Daily performance. The endpoint takes a
+month XOR a ≤93-day range. Query keys carry every filter dimension. All-market
+figures use the endpoint's stored daily FX conversion; a specific market stays
+native. Empty rates return `ratesAvailable: false`; incomplete coverage is a 409.
 
 ## Settings page
 
@@ -270,8 +262,8 @@ is split into four URL-backed tabs (`?tab=organic|royalty|fulfillment|transactio
 validated in `src/router.tsx`, same tab-bar idiom as Settings; bare
 `/kdp-history` lands on `organic`):
 
-- **Organic data** — the Daily profit card (see its section above) plus the
-  Total sales card: monthly ad-vs-organic unit sales as stat tiles plus a
+- **Organic data** — the Daily profitability card (see its section above) plus
+  the Total sales card: monthly ad-vs-organic unit sales as stat tiles plus a
   full-history stacked bar chart. The URL-backed `?book=` selector drives
   both cards; `?month=` picks the daily-profit month.
 - **Royalty trend** — the royalty-per-sale trend (one line per book × market,
@@ -286,12 +278,10 @@ validated in `src/router.tsx`, same tab-bar idiom as Settings; bare
 
 Months on this page are **KDP report months** — the month of `royalty_date`,
 matching the KDP dashboard's own display (an order placed July 31 whose
-royalty posted August 2 counts as August). Two cards break from that
-convention: the Fulfillment card groups the order→ship lag by order month,
-and the Daily profit card sums royalty per ORDER date (its `?month=`
-filters the order month) so a sale's royalty lands on the same day as the
-ad spend that produced it — royalty posting lags 1–3 days, which otherwise
-booked spend on one day and the money on another.
+royalty posted August 2 counts as August). The Fulfillment card breaks from
+that convention by grouping order→ship lag by order month. Daily profitability
+uses the same royalty-posting month in all-KDP mode; ads-only mode uses ad
+metric dates for its estimate.
 
 The empty state (no KDP imports at all) replaces the tabs and links to
 Settings.

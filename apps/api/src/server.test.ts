@@ -768,6 +768,10 @@ describe("GET /api/kdp history and transactions", () => {
     ratesAvailable: true,
     economicsMissing: false,
     kdpImported: true,
+    postingRoyalty: {
+      total: "8.0000",
+      daily: [{ date: "2026-08-25", royalty: "8.0000" }],
+    },
     daily: [
       {
         date: "2026-08-01",

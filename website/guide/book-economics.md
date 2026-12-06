@@ -133,6 +133,11 @@ Monthly totals are derived from those rows, grouped by **KDP report month** —
 the month the royalty posted, exactly like your KDP dashboard displays it.
 The **KDP history** page in the sidebar turns that into four views:
 
+- **Daily profitability.** One chart with daily gain/loss bars, ad spend,
+  cumulative profit, and a period total. **All KDP royalties** uses actual
+  royalties by posting date; **Ads only (estimated)** uses ad-attributed
+  royalties and excludes organic sales. Uncovered days are unknown rather than
+  zero, and all-market conversion uses stored daily exchange rates.
 - **Royalty per sale — trend.** One line per book and market, drawn from
   your effective-dated economics history. Each line is labeled with its own
   currency — values are never converted or summed across markets.
@@ -155,14 +160,15 @@ because the last applied economics keep applying until the next import.
 With at least one effective economics row for a market:
 
 - The dashboard shows the **Est. royalty** and **Est. ad profit** KPIs and
-  the **Daily profitability** chart. Royalty is each advertised book's own
-  figure in that marketplace (copies sold × that book's net royalty for the
-  country), never one rate for the whole account. Copies, not orders: a single
-  order of three copies earns three royalties, and Amazon reports the two
-  numbers separately. On days imported before amazon-king collected units the
-  order count is used instead, which understates a multi-copy day rather than
-  reporting no royalty. Without economics these stay hidden and the dashboard
-  says so explicitly.
+  enables **Ads only (estimated)** in the **Daily profitability** chart.
+  Royalty is each advertised book's own figure in that marketplace (copies
+  sold × that book's net royalty for the country), never one rate for the
+  whole account. Copies, not orders: a single order of three copies earns
+  three royalties, and Amazon reports the two numbers separately. On days
+  imported before amazon-king collected units the order count is used instead,
+  which understates a multi-copy day rather than reporting no royalty. Without
+  economics the KPIs and ads-only estimates stay hidden; **All KDP royalties**
+  still shows actual posting-date royalty minus ad spend.
 - The profit-aware rules activate:
   `expensive_target` (cut bids on unprofitable targets),
   `profitable_target` (raise bids on profitable ones),

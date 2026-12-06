@@ -130,6 +130,10 @@ describe("kdp daily profit schema", () => {
       ratesAvailable: true,
       economicsMissing: false,
       kdpImported: true,
+      postingRoyalty: {
+        total: "10.0000",
+        daily: [{ date: "2026-08-03", royalty: "10.0000" }],
+      },
       daily: [
         {
           date: "2026-08-01",
@@ -142,6 +146,7 @@ describe("kdp daily profit schema", () => {
       ],
     });
     expect(parsed.daily).toHaveLength(1);
+    expect(parsed.postingRoyalty.total).toBe("10.0000");
 
     const notImported = kdpDailyProfitSchema.parse({
       start: "2026-07-15",
@@ -150,6 +155,7 @@ describe("kdp daily profit schema", () => {
       ratesAvailable: true,
       economicsMissing: true,
       kdpImported: false,
+      postingRoyalty: { total: null, daily: [] },
       daily: [
         {
           date: "2026-07-15",

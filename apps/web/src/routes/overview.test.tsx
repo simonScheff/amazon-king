@@ -61,6 +61,10 @@ const dailyProfit = {
   ratesAvailable: true,
   economicsMissing: false,
   kdpImported: true,
+  postingRoyalty: {
+    total: "8.0000",
+    daily: [{ date: "2026-08-25", royalty: "8.0000" }],
+  },
   daily: [
     {
       date: "2026-08-20",
@@ -224,19 +228,31 @@ describe("OverviewPage default view", () => {
     expect(mocks.summaryRequest).toEqual({ days: 7, country: "US" });
   });
 
-  it("renders the KDP daily-profit card for the summary's date range", () => {
+  it("renders the unified profitability card for the summary's date range", () => {
     render(<OverviewPage />);
 
     // No own selector: the card follows the page window (the summary's
     // resolved dateRange), the market selector, and the product filter.
+    expect(screen.getByText("Daily profitability")).toBeInTheDocument();
     expect(
-      screen.getByText("Daily profit — ads + organic"),
+      screen.getByRole("button", { name: "All KDP royalties" }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Ads only (estimated)" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Daily profit — ads + organic"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("KDP royalties — posting date"),
+    ).not.toBeInTheDocument();
     expect(mocks.dailyProfitParams).toEqual({
       start: "2026-07-22",
       end: "2026-08-20",
     });
-    expect(screen.getByText("All markets · in USD")).toBeInTheDocument();
+    expect(screen.getAllByText(/All markets · in USD/).length).toBeGreaterThan(
+      0,
+    );
   });
 
   it("scopes the KDP daily-profit card to the selected market and books", () => {
@@ -249,7 +265,9 @@ describe("OverviewPage default view", () => {
       books: ["7"],
       country: "US",
     });
-    expect(screen.getByText("United States · in USD")).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/United States · in USD/).length,
+    ).toBeGreaterThan(0);
   });
 });
 

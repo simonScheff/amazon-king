@@ -93,6 +93,23 @@ describe("fx_sync", () => {
     ]);
   });
 
+  it("ignores crypto assets with non-ISO quote codes", async () => {
+    const store = new FakeStore();
+    const { fetchImpl } = fakeFetch([
+      { date: "2026-08-20", base: "USD", quote: "EUR", rate: 0.8612 },
+      { date: "2026-08-20", base: "USD", quote: "AAVE", rate: 0.0035 },
+      { date: "2026-08-20", base: "USD", quote: "USDT", rate: 1.0001 },
+    ]);
+    await runHandler(createFxSyncHandler(fxDeps(store, fetchImpl)), {});
+
+    expect(store.fxRates).toHaveLength(1);
+    expect(store.fxRates[0]).toMatchObject({
+      rateDate: "2026-08-20",
+      quoteCurrency: "EUR",
+      rate: "0.8612",
+    });
+  });
+
   it("backfills from just before the earliest fact date on the first run", async () => {
     const store = new FakeStore();
     store.facts.campaign.push(fact("2026-07-15"), fact("2026-08-10"));
