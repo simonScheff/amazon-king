@@ -334,7 +334,15 @@ Response `200` (DashboardSummary):
 | missingAdDays      | array             | Completed dates missing campaign or advertised-product reports, with `date`, `missingSpendMarkets` and `missingRoyaltyMarkets`. Totals still include available facts and can be partial. |
 | writesDisabled     | boolean, optional | Kill switch on, or every profile read-only         |
 | daily              | array, optional   | Per-day `{date, cost, sales, orders, estimatedRoyalty}` series |
-| previous           | object            | `{dateRange, totals}` for period-over-period: trailing windows use the immediately preceding same-length range; `days=mtd` uses the same day-of-month range in the previous calendar month (clamped if that month is shorter) |
+| previous           | object            | `{dateRange, totals, missingAdDays}` for comparisons. Trailing windows use the immediately preceding same-length range. `days=mtd` uses the same day-of-month range in the previous calendar month (clamped if that month is shorter). |
+
+Check `missingAdDays` separately for each period. A gap in `missingSpendMarkets`
+means that campaign totals such as spend, sales and orders include only available
+facts. The service returns null for `acos`. A gap in `missingRoyaltyMarkets`
+makes `estimatedRoyalty` null for that day and for the period. Either gap makes
+the period's `estimatedAdProfit` null. Compare each metric only when both
+periods have its required reports. A completed report with no activity counts
+as covered. Today is still pending and does not count as a missing report.
 
 Errors: `409 MIXED_CURRENCY` when a single-country window somehow spans
 currencies; `409 FX_RATES_INCOMPLETE` when `country=all` (or an explicit

@@ -604,6 +604,73 @@ export class FakeDb {
     return connection?.workspace_id === workspaceId;
   }
 
+  private coverageStart(
+    profileId: unknown,
+    start: string,
+    end: string,
+    bookIds: string[] | null,
+  ): string | null {
+    const t = this.tables;
+    const inProfile = (row: FakeRow) => row.profile_id === profileId;
+    const ads = t.ads.filter(
+      (ad) =>
+        inProfile(ad) &&
+        (!bookIds ||
+          t.bookProfileLinks.some(
+            (link) =>
+              inProfile(link) &&
+              link.enabled &&
+              link.marketplace_asin === ad.asin &&
+              bookIds.includes(String(link.book_id)),
+          )),
+    );
+    const campaigns = t.campaigns.filter(
+      (campaign) =>
+        inProfile(campaign) &&
+        (!bookIds ||
+          t.adGroups.some(
+            (group) =>
+              inProfile(group) &&
+              group.campaign_id === campaign.id &&
+              ads.some((ad) => ad.ad_group_id === group.id),
+          )),
+    );
+    if (campaigns.some((row) => row.start_date == null)) return start;
+    const first = campaigns.map((row) => String(row.start_date)).sort()[0];
+    const conflicts = (fact: FakeRow) => {
+      const date = String(fact.metric_date);
+      return (
+        inProfile(fact) &&
+        date >= start &&
+        date <= end &&
+        (!first || date < first)
+      );
+    };
+    if (
+      t.campaignMetricsDaily.some(
+        (fact) =>
+          conflicts(fact) &&
+          (!bookIds ||
+            campaigns.some(
+              (campaign) => campaign.amazon_campaign_id === fact.campaign_id,
+            )),
+      ) ||
+      t.advertisedProductMetricsDaily.some(
+        (fact) =>
+          conflicts(fact) &&
+          (!bookIds || ads.some((ad) => ad.amazon_ad_id === fact.ad_id)),
+      )
+    )
+      return start;
+    if (first) return first;
+    return t.syncRuns.some(
+      (run) =>
+        inProfile(run) && run.kind === "structure" && run.status === "complete",
+    )
+      ? null
+      : start;
+  }
+
   /**
    * Emulates the lateral fx_rates join of the converting dashboard queries:
    * the latest fixing at or before the fact date (USD is 1 by definition),
@@ -3172,12 +3239,20 @@ export class FakeDb {
               )
               .map((row) => {
                 const reports = t.reportJobs.filter(
-                  (r) => r.profile_id === row.id && r.status === "complete",
+                  (r) =>
+                    r.profile_id === row.id &&
+                    r.status === "complete" &&
+                    (p[5] as string[]).includes(String(r.report_type)),
                 );
                 return {
                   id: row.id,
                   country: row.country_code,
-                  from: p[2],
+                  from: db.coverageStart(
+                    row.id,
+                    String(p[2]),
+                    String(p[3]),
+                    p[4] as string[] | null,
+                  ),
                   revision: String(reports.length),
                   reports: reports.map((r) => ({
                     family: r.report_type,
@@ -3188,7 +3263,47 @@ export class FakeDb {
               }),
           ),
       },
-      { match: "/* report reservations */", handle: (_, db) => db.ok([]) },
+      {
+        match: "/* report reservations */",
+        handle: (p, db) =>
+          db.ok(
+            t.jobQueue.flatMap((job) => {
+              const payload = job.payload as FakeRow | null;
+              if (
+                !payload ||
+                !(p[0] as string[]).includes(String(payload.profileId)) ||
+                ![
+                  "metrics_sync",
+                  "recent_window_resync",
+                  "metrics_backfill",
+                ].includes(String(job.type))
+              )
+                return [];
+              const exhausted =
+                job.status === "dead" &&
+                job.type === "metrics_backfill" &&
+                payload.endDate != null &&
+                String(payload.endDate) >= String(p[1]);
+              if (
+                !exhausted &&
+                job.status !== "pending" &&
+                job.status !== "running"
+              )
+                return [];
+              return [
+                {
+                  id: String(job.id),
+                  type: job.type,
+                  status: job.status,
+                  profileId: String(payload.profileId),
+                  startDate: payload.startDate ?? null,
+                  endDate: payload.endDate ?? null,
+                  families: payload.families ?? null,
+                },
+              ];
+            }),
+          ),
+      },
 
       // -- data freshness ---------------------------------------------------------
       {

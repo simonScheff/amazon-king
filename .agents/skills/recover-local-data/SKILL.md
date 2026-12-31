@@ -59,16 +59,21 @@ Rebuild from sources, in this order:
    whenever facts predate the oldest stored rate — trigger it immediately
    from Settings → Workspace (**Sync rates now**) instead of waiting for the
    daily schedule.
-4. **KDP economics:** re-upload the workbooks from `docs/` via Settings →
-   Books & economics, or rebuild programmatically — `tmp/restore-local-data.ts`
-   is a worked example that parses a workbook, seeds books/economics, and
-   replays the import through the real read-service path. When the import
-   batches survive but only the KDP sales history is damaged or stale
-   (`kdp_sale_transactions`), don't re-upload: every batch stores its
-   normalized rows (migration 0022), so
-   `set -a; source .env; set +a; pnpm exec tsx scripts/rebuild-kdp-history.ts`
-   wipes and replays the history from the database alone. Imports are
-   additive, so re-uploading overlapping files is always safe.
+4. **KDP economics and sales history.** When import batches survive and
+   only `kdp_sale_transactions` is damaged or stale, rebuild from the saved
+   rows with
+   `set -a; source .env; set +a; pnpm exec tsx scripts/rebuild-kdp-history.ts`.
+   The script replays batches in the order they last updated history.
+   If stored sales depend on a batch without saved rows, the rebuild stops.
+   Recover the original workbooks for those batches before retrying.
+   When workbooks are needed, upload the files from `docs/` via Settings →
+   Books & economics in chronological order, with the latest corrections
+   last. For a programmatic recovery, `tmp/restore-local-data.ts` shows how
+   to seed books and economics and use the read service to import a workbook.
+   **The last upload wins for matching sale groups.** Re-uploading an older
+   file can reverse a correction even when it reuses an approved batch.
+   Groups absent from an upload stay in history. Verify monthly units and
+   royalties against the latest workbooks.
 5. **Accept the hand-entered loss.** Max CPC, exclusions, dismissals, and
    custom guardrails are not recoverable without a dump. Ask the owner for
    the values and bulk-insert them rather than clicking through the UI.

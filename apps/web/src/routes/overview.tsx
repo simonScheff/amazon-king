@@ -123,7 +123,16 @@ export function OverviewPage() {
     isAllMarkets && summary.data ? currency : undefined,
   );
   const totals = summary.data?.totals;
+  const gaps = summary.data?.missingAdDays ?? [];
+  const comparisonGaps = summary.data?.previous.missingAdDays ?? [];
+  const partialCampaigns = gaps.some((day) => day.missingSpendMarkets.length);
+  const partialRoyalties = gaps.some((day) => day.missingRoyaltyMarkets.length);
   const previousTotals = summary.data?.previous.totals;
+  const previousCampaigns = comparisonGaps.some(
+    (day) => day.missingSpendMarkets.length,
+  )
+    ? undefined
+    : previousTotals;
   const deltaLabel = previousDeltaLabel(days);
 
   // Display-only conversion of decimal strings for the delta calculation.
@@ -236,21 +245,29 @@ export function OverviewPage() {
               </>
             )}
           </p>
-          {summary.data.missingAdDays?.length ? (
+          {gaps.length || comparisonGaps.length ? (
             <p role="status" className="text-sm text-amber-300">
-              Partial totals · {summary.data.missingAdDays.length}{" "}
-              {summary.data.missingAdDays.length === 1 ? "day" : "days"} with
-              missing ad reports in this period.
+              {gaps.length > 0 && (
+                <>
+                  Missing ad reports for {gaps.length}{" "}
+                  {gaps.length === 1 ? "day" : "days"} in this period.{" "}
+                </>
+              )}
+              {comparisonGaps.length > 0 && (
+                <>The comparison period has missing ad reports. </>
+              )}
+              Estimates and comparisons that need those reports are hidden.
             </p>
           ) : null}
 
           <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
             <KpiCard
               label="Spend"
+              partial={partialCampaigns}
               value={formatMoney(totals?.cost, currency)}
               delta={percentChange(
                 num(totals?.cost),
-                num(previousTotals?.cost),
+                num(previousCampaigns?.cost),
               )}
               deltaGoodWhenUp={false}
               deltaLabel={deltaLabel}
@@ -258,27 +275,30 @@ export function OverviewPage() {
             />
             <KpiCard
               label="Sales"
+              partial={partialCampaigns}
               value={formatMoney(totals?.sales, currency)}
               delta={percentChange(
                 num(totals?.sales),
-                num(previousTotals?.sales),
+                num(previousCampaigns?.sales),
               )}
               deltaLabel={deltaLabel}
               {...seriesProps("sales")}
             />
             <KpiCard
               label="Orders"
+              partial={partialCampaigns}
               value={formatCount(totals?.orders)}
               suffix={ordersUnitsHint(totals?.orders, totals?.units)}
               suffixTitle={ORDERS_COLUMN_TITLE}
-              delta={percentChange(totals?.orders, previousTotals?.orders)}
+              delta={percentChange(totals?.orders, previousCampaigns?.orders)}
               deltaLabel={deltaLabel}
               {...seriesProps("orders")}
             />
             <KpiCard
               label="ACoS"
+              missing={partialCampaigns && "reports missing"}
               value={formatAcos(totals?.acos)}
-              delta={percentChange(totals?.acos, previousTotals?.acos)}
+              delta={percentChange(totals?.acos, previousCampaigns?.acos)}
               deltaGoodWhenUp={false}
               deltaLabel={deltaLabel}
               {...seriesProps("acos")}
@@ -286,7 +306,11 @@ export function OverviewPage() {
             <KpiCard
               label="Est. royalty"
               value={formatMoney(totals?.estimatedRoyalty, currency)}
-              missing={summary.data.economicsMissing}
+              missing={
+                partialRoyalties
+                  ? "reports missing"
+                  : summary.data.economicsMissing
+              }
               delta={percentChange(
                 num(totals?.estimatedRoyalty),
                 num(previousTotals?.estimatedRoyalty),
@@ -297,7 +321,11 @@ export function OverviewPage() {
             <KpiCard
               label="Est. ad profit"
               value={formatMoney(totals?.estimatedAdProfit, currency)}
-              missing={summary.data.economicsMissing}
+              missing={
+                partialCampaigns || partialRoyalties
+                  ? "reports missing"
+                  : summary.data.economicsMissing
+              }
               delta={percentChange(
                 num(totals?.estimatedAdProfit),
                 num(previousTotals?.estimatedAdProfit),
@@ -323,6 +351,7 @@ export function OverviewPage() {
                 <CardBody>
                   <PerformanceTrendChart
                     daily={summary.data.daily ?? []}
+                    missingAdDays={gaps}
                     currency={currency}
                     showProfit
                     visible={[...visibleSeries]}

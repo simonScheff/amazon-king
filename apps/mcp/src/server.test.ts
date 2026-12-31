@@ -14,7 +14,20 @@ const WORKSPACE = "workspace-1";
 function fakeRead(overrides: Partial<ReadService> = {}): ReadService {
   return {
     listProfiles: vi.fn(async () => []),
-    dashboardSummary: vi.fn(async () => ({ currency: "USD" })),
+    dashboardSummary: vi.fn(async () => ({
+      currency: "USD",
+      missingAdDays: [],
+      previous: {
+        totals: { cost: "3.0000", acos: null, estimatedAdProfit: null },
+        missingAdDays: [
+          {
+            date: "2026-08-01",
+            missingSpendMarkets: ["US"],
+            missingRoyaltyMarkets: [],
+          },
+        ],
+      },
+    })),
     dashboardCountrySpend: vi.fn(async () => ({ rows: [] })),
     listCampaigns: vi.fn(async () => []),
     getCampaignDetail: vi.fn(async () => null),
@@ -94,9 +107,16 @@ describe("MCP tool surface", () => {
   });
 
   it("scopes dashboard summary calls to the workspace and forwards filters", async () => {
-    await client.callTool({
+    const result = await client.callTool({
       name: "get_dashboard_summary",
       arguments: { days: 14, country: "all", currency: "EUR", books: ["b1"] },
+    });
+    expect(JSON.parse(textOf(result))).toMatchObject({
+      missingAdDays: [],
+      previous: {
+        totals: { cost: "3.0000", acos: null, estimatedAdProfit: null },
+        missingAdDays: [{ missingSpendMarkets: ["US"] }],
+      },
     });
     expect(read.dashboardSummary).toHaveBeenCalledWith(
       WORKSPACE,

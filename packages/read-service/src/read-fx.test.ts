@@ -124,10 +124,147 @@ it("reports gaps even when yesterday is present and advances through empty impor
     [],
   );
 });
+describe.each(["US", "all"] as const)(
+  "dashboard report gaps (%s)",
+  (country) => {
+    function fixture() {
+      const { db, service } = setup();
+      seedFridayRates(db);
+      const profile_id = "profile-us";
+      db.seedCoverage("profile-de", "2026-08-02", "2026-08-14");
+      db.seedCoverage(profile_id, "2026-08-02", "2026-08-13");
+      db.seedBook({ id: "7" });
+      db.seedBookProfileLink({ profile_id, book_id: "7" });
+      db.seedBookEconomics({
+        profile_id,
+        book_id: "7",
+        estimated_royalty_per_sale: "7.0000",
+      });
+      db.seedAd({ profile_id });
+      const sale = { profile_id, orders: 1, units: 1, sales: "20.0000" };
+      db.seedCampaignMetric({
+        ...sale,
+        metric_date: "2026-08-13",
+        cost: "1.0000",
+      });
+      db.seedAdvertisedProductMetric({ ...sale, metric_date: "2026-08-13" });
+      return {
+        db,
+        sale,
+        read: () => service.dashboardSummary("1", 7, country),
+      };
+    }
+
+    it("withholds profit and ACoS until campaign spend arrives, then shows the verified loss", async () => {
+      const { db, sale, read } = fixture();
+      db.seedCoverage(sale.profile_id, "2026-08-14", "2026-08-14", [
+        "spAdvertisedProduct",
+      ]);
+      db.seedAdvertisedProductMetric({ ...sale, metric_date: "2026-08-14" });
+      const partial = await read();
+      expect(partial.missingAdDays).toEqual([
+        {
+          date: "2026-08-14",
+          missingSpendMarkets: ["US"],
+          missingRoyaltyMarkets: [],
+        },
+      ]);
+      expect(partial.totals).toMatchObject({
+        cost: "1.0000",
+        sales: "20.0000",
+        orders: 1,
+        acos: null,
+        estimatedRoyalty: "14.0000",
+        estimatedAdProfit: null,
+      });
+      expect(partial.previous.missingAdDays).toEqual([]);
+      db.seedCampaignMetric({
+        ...sale,
+        metric_date: "2026-08-14",
+        cost: "17.0000",
+      });
+      db.seedCoverage(sale.profile_id, "2026-08-14", "2026-08-14", [
+        "spCampaigns",
+      ]);
+      const verified = await read();
+      expect(verified.missingAdDays).toEqual([]);
+      expect(verified.totals).toMatchObject({
+        cost: "18.0000",
+        sales: "40.0000",
+        acos: 0.45,
+        estimatedAdProfit: "-4.0000",
+      });
+    });
+
+    it("keeps ACoS and verified daily royalties when only a product report is missing", async () => {
+      const { db, sale, read } = fixture();
+      db.seedCoverage(sale.profile_id, "2026-08-14", "2026-08-14", [
+        "spCampaigns",
+      ]);
+      db.seedCampaignMetric({
+        ...sale,
+        metric_date: "2026-08-14",
+        cost: "3.0000",
+      });
+      const partial = await read();
+      expect(partial.economicsMissing).toBe(false);
+      expect(partial.totals).toMatchObject({
+        acos: 0.1,
+        estimatedRoyalty: null,
+        estimatedAdProfit: null,
+      });
+      expect(partial.daily?.map((day) => day.estimatedRoyalty)).toEqual([
+        "7.0000",
+        null,
+      ]);
+      db.tables.advertisedProductMetricsDaily.length = 0;
+      expect((await read()).economicsMissing).toBe(false);
+    });
+
+    it("checks comparison coverage independently and keeps complete current results", async () => {
+      const { db, sale, read } = fixture();
+      db.tables.reportJobs = db.tables.reportJobs.filter(
+        (job) => job.profile_id !== sale.profile_id,
+      );
+      db.seedCoverage(sale.profile_id, "2026-08-03", "2026-08-14");
+      db.seedCoverage(sale.profile_id, "2026-08-02", "2026-08-02", [
+        "spAdvertisedProduct",
+      ]);
+      db.seedCampaignMetric({
+        ...sale,
+        metric_date: "2026-08-08",
+        cost: "2.0000",
+      });
+      db.seedAdvertisedProductMetric({ ...sale, metric_date: "2026-08-08" });
+      const summary = await read();
+      expect(summary.missingAdDays).toEqual([]);
+      expect(summary.totals).toMatchObject({
+        acos: 0.05,
+        estimatedAdProfit: "6.0000",
+      });
+      expect(summary.previous.missingAdDays).toEqual([
+        {
+          date: "2026-08-02",
+          missingSpendMarkets: ["US"],
+          missingRoyaltyMarkets: [],
+        },
+      ]);
+      expect(summary.previous.totals).toMatchObject({
+        cost: "2.0000",
+        acos: null,
+        estimatedAdProfit: null,
+        estimatedRoyalty: "7.0000",
+      });
+    });
+  },
+);
+
 describe("dashboard summary with country=all", () => {
   it("converts every market per fact date into the display currency", async () => {
     const { db, service } = setup();
     db.tables.workspaces[0]!.display_currency = "GBP";
+    for (const profile of db.tables.amazonProfiles)
+      db.seedCoverage(String(profile.id), "2026-08-09", "2026-08-14");
     seedFridayRates(db);
     seedTwoCurrencyFacts(db);
 
@@ -180,6 +317,8 @@ describe("dashboard summary with country=all", () => {
 
   it("converts royalty per copy with each book's own marketplace economics", async () => {
     const { db, service } = setup();
+    for (const profile of db.tables.amazonProfiles)
+      db.seedCoverage(String(profile.id), "2026-08-09", "2026-08-14");
     db.tables.workspaces[0]!.display_currency = "GBP";
     seedFridayRates(db);
     db.seedBook({ id: "1" });
@@ -363,6 +502,74 @@ describe("dashboard country spend conversion", () => {
       { countryCode: "US", currency: "USD", spend: "20.0000" },
       { countryCode: "DE", currency: "EUR", spend: "20.0000" },
     ]);
+  });
+});
+
+describe("profile report recovery", () => {
+  it("distinguishes unknown, verified empty and conflicting campaign history", async () => {
+    const { db, service } = setup();
+    const profile_id = "profile-us";
+    const gaps = async () =>
+      (await service.dashboardSummary("1", 7, "US")).missingAdDays;
+    expect(await gaps()).toHaveLength(6);
+    db.tables.syncRuns.push({
+      profile_id,
+      kind: "structure",
+      status: "complete",
+    });
+    expect(await gaps()).toEqual([]);
+    db.seedCampaign({ profile_id, start_date: "2026-08-13" });
+    expect((await gaps())?.map((d) => d.date)).toEqual([
+      "2026-08-13",
+      "2026-08-14",
+    ]);
+    db.seedCampaignMetric({ profile_id, metric_date: "2026-08-10" });
+    expect(await gaps()).toHaveLength(6);
+    db.seedBook({ id: "7" });
+    expect(
+      (await service.dashboardSummary("1", 7, "US", ["7"])).missingAdDays,
+    ).toEqual([]);
+    db.seedAdGroup({ profile_id });
+    db.seedAd({ profile_id });
+    db.seedBookProfileLink({ profile_id, book_id: "7" });
+    expect(
+      (await service.dashboardSummary("1", 7, "US", ["7"])).missingAdDays,
+    ).toHaveLength(6);
+  });
+
+  it("reports queued, running and exhausted repairs only for the affected profile and gaps", async () => {
+    const { db, service } = setup();
+    const profileId = "profile-us";
+    const status = async (country = "US") =>
+      (await service.dataFreshness("1")).profiles.find(
+        (row) => row.dataset === "metrics" && row.countryCode === country,
+      )?.coverage;
+    const payload = {
+      profileId,
+      startDate: "2026-08-10",
+      endDate: "2026-08-11",
+      families: ["spCampaigns"],
+    };
+    const job = {
+      id: "1",
+      type: "metrics_backfill",
+      status: "pending",
+      payload,
+    };
+    db.tables.jobQueue.push(job);
+    expect(await status()).toMatchObject({ active: true, repair: "pending" });
+    expect(await status("DE")).toMatchObject({ active: false, repair: null });
+    job.status = "running";
+    expect(await status()).toMatchObject({ active: true, repair: "running" });
+    job.status = "dead";
+    expect(await status()).toMatchObject({ active: false, repair: "failed" });
+    db.seedCoverage(
+      profileId,
+      payload.startDate,
+      payload.endDate,
+      payload.families,
+    );
+    expect(await status()).toMatchObject({ active: false, repair: null });
   });
 });
 

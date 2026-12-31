@@ -201,6 +201,45 @@ describeIf("integration (TEST_DATABASE_URL)", () => {
     expect(tables.rows[0]!.count).toBe("1");
   });
 
+  it("returns profiles without reports and only skips verified campaign-free dates", async () => {
+    const id = await seedProfile(pool);
+    const workspace = (
+      await pool.query(
+        "select workspace_id::text w from amazon_connections c join amazon_profiles p on c.id=p.connection_id where p.id=$1",
+        [id],
+      )
+    ).rows[0].w;
+    const start = "2026-12-01",
+      end = "2026-12-30";
+    const get = async () => {
+      const rows = await coverage.load(pool, workspace, [id], start, end);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ id, reports: [] });
+      return rows[0]!;
+    };
+    const allMissing = (from: string) =>
+      coverage.families.map((family) => ({ family, start: from, end }));
+    expect(coverage.gaps(await get(), start, end)).toEqual(allMissing(start));
+    await pool.query(
+      "insert into sync_runs(profile_id,kind,status) values ($1,'structure','complete')",
+      [id],
+    );
+    expect((await get()).from).toBeNull();
+    expect(coverage.gaps(await get(), start, end)).toEqual([]);
+    await pool.query(
+      "insert into campaigns(profile_id,amazon_campaign_id,name,state,start_date) values ($1,'fresh','fresh','ENABLED','2026-12-10')",
+      [id],
+    );
+    expect(coverage.gaps(await get(), start, end)).toEqual(
+      allMissing("2026-12-10"),
+    );
+    await pool.query(
+      "insert into campaign_metrics_daily(profile_id,campaign_id,metric_date,cost,currency) values ($1,'fresh','2026-12-05',8,'USD')",
+      [id],
+    );
+    expect(coverage.gaps(await get(), start, end)).toEqual(allMissing(start));
+  });
+
   it("measures report coverage across empty, overlapping and partial imports in one workspace", async () => {
     const pk = await seedProfile(pool);
     const workspace = (

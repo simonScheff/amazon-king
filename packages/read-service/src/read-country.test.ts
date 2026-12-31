@@ -118,6 +118,7 @@ describe("dashboard country filtering", () => {
       null,
     );
     expect(result.previous).toEqual({
+      missingAdDays: [],
       dateRange: { start: "2026-06-15", end: "2026-07-14" },
       totals: {
         impressions: 100,

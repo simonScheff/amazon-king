@@ -180,6 +180,11 @@ counts, so summing across books and markets needs no FX conversion.
 
 ## Daily profitability card
 
+On Overview, check `missingAdDays` in both the current and previous summary
+windows. Mark campaign totals partial when spend reports are missing. Hide
+comparisons that depend on incomplete reports in either window. The daily
+performance trend must respect each day's gaps when deriving profit or ACoS.
+
 The **Organic data** tab and the **overview** share one "Daily profitability"
 card (`KdpDailyProfitChart` in
 `src/components/kdp-daily-profit-chart.tsx`), fed by `useKdpDailyProfit` →

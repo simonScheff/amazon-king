@@ -168,7 +168,11 @@ returns `ratesAvailable: false`, partial coverage a 409
 campaign reports in any selected market null the whole day's spend and
 profit. Missing advertised-product reports null the estimated royalty.
 Keep KDP figures where an import period covers the date
-(`listKdpImportPeriods`). Summary `missingAdDays` covers the selected range.
+(`listKdpImportPeriods`). Check summary `missingAdDays` independently for
+the selected range and `previous`. Missing campaign reports leave raw totals
+partial and null ACoS. Missing advertised-product reports null estimated
+royalty. Either gap nulls estimated ad profit. Keep these rules in the
+read service shared with MCP.
 Metrics freshness reports gaps by family for 60 complete UTC days and
 separates the latest metric row from continuous coverage. No overlapping import gives `kdpImported: false`.
 

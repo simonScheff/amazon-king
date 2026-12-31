@@ -101,6 +101,7 @@ export const dashboardSummarySchema = z.object({
    * 1–18 Jul), clamping the end day when that month is shorter.
    */
   previous: z.object({
+    missingAdDays: z.array(missingAdDaySchema).optional(),
     dateRange: z.object({
       start: isoDateSchema,
       end: isoDateSchema,

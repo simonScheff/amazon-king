@@ -45,7 +45,11 @@ your US market), and both selectors write their choice into the URL.
   display currency, each day's figures converted at that day's rate. A
   **Currency** picker appears next to it while All markets is active.
 - **Six KPI cards** — Spend, Sales, Orders, ACoS, Est. royalty, and Est. ad
-  profit. Clicking a card toggles its series on the trend charts.
+  profit. Clicking a card toggles its series on the trend charts. If a
+  campaign report is missing, Spend, Sales and Orders show **Partial** and
+  ACoS is unavailable. A missing advertised-product report hides estimated
+  royalties. Either gap hides estimated ad profit. A comparison appears
+  only when both periods have the reports that metric needs.
 - **Daily performance and profitability** — spend, sales, and orders over the
   selected range, then one **Daily profitability** card with daily gain/loss
   bars, ad spend, cumulative profit, and a period total. **All KDP royalties**
