@@ -64,7 +64,7 @@ reverse proxy.
 | Tool | What it returns |
 | ---- | --------------- |
 | `list_profiles` | Connected Amazon Ads profiles (marketplace, currency, write-enabled flag). |
-| `get_dashboard_summary` | Overview KPIs and daily trend for a window; `country="all"` gives the FX-converted all-market view. |
+| `get_dashboard_summary` | Overview KPIs and daily trend. `country="all"` gives the FX-converted view. Check `missingAdDays` and `previous.missingAdDays` before comparing totals. Missing reports leave affected estimates null. |
 | `get_country_spend` | Spend per marketplace, optionally converted to a display currency. |
 | `list_campaigns` | Campaigns with metrics for a window. |
 | `get_campaign` | One campaign: metrics, trend, ad groups, targets, negatives. |

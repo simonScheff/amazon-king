@@ -101,6 +101,24 @@ describe("dashboard summary response schema", () => {
     ).toBe(true);
     expect(() => dashboardSummarySchema.parse(summary)).toThrow();
   });
+
+  it("keeps the comparison window's missing reports separate from the current window", () => {
+    const missingAdDays = [
+      {
+        date: "2026-07-10",
+        missingSpendMarkets: ["US"],
+        missingRoyaltyMarkets: [],
+      },
+    ];
+    const parsed = dashboardSummarySchema.parse({
+      ...summary,
+      ratesAvailable: true,
+      missingAdDays: [],
+      previous: { ...summary.previous, missingAdDays },
+    });
+    expect(parsed.missingAdDays).toEqual([]);
+    expect(parsed.previous.missingAdDays).toEqual(missingAdDays);
+  });
 });
 
 describe("country spend response schema", () => {

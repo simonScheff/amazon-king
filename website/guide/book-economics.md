@@ -111,14 +111,13 @@ Applying writes only the royalty per sale — list price, target ACoS, goal
 mode, and limits are kept from the latest economics row, effective from the
 date you choose. Books with no economics row yet are not touchable here;
 profit rules correctly stay off for them until you complete their row
-manually. Re-uploading the same file replays the existing import instead of
-duplicating it, and each import applies once. Every applied row is written
-through the same audited save path as a manual edit.
+manually. You can apply each batch once. Uploading it again keeps its
+approval status and refreshes the matching sales in KDP history.
 
-KDP reports carry no ad attribution and arrive with a processing lag of
-several days, so this is a monthly recalibration ritual — download a few days
-into the new month — not a per-day truth. Per-day profit figures continue to
-come from your synced ads data valued with these economics.
+The **All KDP royalties** chart uses the imported sales as soon as the upload
+finishes. The **Ads only** estimate uses the book economics you approved.
+KDP may take several days to post royalties. Download a fresh report after
+the month ends to pick up late sales.
 
 **Settings → KDP imports** keeps the operational record: every imported
 batch with its report period, file name, row and suggestion counts, status
@@ -126,9 +125,17 @@ batch with its report period, file name, row and suggestion counts, status
 
 ## KDP history
 
-Every import also stores what it saw: the individual sale rows, merged
-additively — re-uploading or overlapping files (every KDP report carries a
-tail of previous-month orders) can never destroy or duplicate earlier data.
+**The last file you upload wins for matching sales.** If one report shows
+three copies and a later upload shows five, the app counts five. Uploading
+the three-copy report again changes the count back to three. Upload the
+most recent report last.
+
+The app matches sales by book identifier, marketplace, format, order date,
+royalty posting date, currency, royalty type and transaction type. It keeps
+all matching rows in the last file, including identical sales. Other groups
+stay in history even when a report covers only part of a month. If the book
+has neither an ASIN nor an ISBN, only exact quantities and amounts match.
+
 Monthly totals are derived from those rows, grouped by **KDP report month** —
 the month the royalty posted, exactly like your KDP dashboard displays it.
 The **KDP history** page in the sidebar turns that into four views:
@@ -136,8 +143,14 @@ The **KDP history** page in the sidebar turns that into four views:
 - **Daily profitability.** One chart with daily gain/loss bars, ad spend,
   cumulative profit, and a period total. **All KDP royalties** uses actual
   royalties by posting date; **Ads only (estimated)** uses ad-attributed
-  royalties and excludes organic sales. Uncovered days are unknown rather than
-  zero, and all-market conversion uses stored daily exchange rates.
+  royalties and excludes organic sales. All markets uses daily exchange rates.
+  When a required market lacks a campaign report, the whole day drops out of
+  both profit calculations. A missing advertised-product report only affects
+  the ad estimate. Known royalties stay visible in the tooltip. A verified
+  day without charges shows zero spend. The cumulative line resumes from
+  the last verified subtotal after a gap. The warning counts each excluded
+  day once and leaves today pending. With no verified days the total is
+  unavailable.
 - **Royalty per sale — trend.** One line per book and market, drawn from
   your effective-dated economics history. Each line is labeled with its own
   currency — values are never converted or summed across markets.

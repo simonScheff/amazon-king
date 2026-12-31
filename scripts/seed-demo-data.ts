@@ -1285,6 +1285,17 @@ try {
     syncRows,
   );
 
+  await pool.query(
+    `insert into report_jobs
+    (profile_id, sync_run_id, report_type, spec_fingerprint, status, date_start, date_end)
+    select p.profile_id, p.id, f, concat('demo-',p.id,'-',f,'-',d), 'complete', d, d+29
+    from (select distinct on (profile_id) profile_id,id from sync_runs
+      where kind='metrics' and status='complete' order by profile_id,finished_at desc) p
+    cross join unnest(array['spCampaigns','spTargeting','spSearchTerm','spAdvertisedProduct']) f
+    cross join unnest(array[$1::date,$2::date]) d`,
+    [isoDay(dayAt(0)), windowStart],
+  );
+
   // --- Recommendations -----------------------------------------------------------
   const window = { start: windowStart, end: windowEnd };
   const freshness = new Date(yesterday.getTime() + 23 * 3_600_000);

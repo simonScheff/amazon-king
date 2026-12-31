@@ -106,7 +106,7 @@ stop the loop after the in-flight job finishes — a graceful shutdown never
 strands a claimed job.
 
 Job handlers live in `apps/worker/src/jobs/`: `profile_discovery`,
-`structure_sync`, `metrics_sync`, `recent_window_resync`,
+`structure_sync`, `metrics_sync`, `metrics_backfill`, `recent_window_resync`,
 `recommendation_run`, `connection_health`, and the self-rescheduling
 `schedule_tick`. Handlers are read-only against Amazon in the MVP and depend
 on injected store/gateway/storage/clock interfaces — they never read the wall
@@ -157,19 +157,20 @@ Cadence, from `apps/worker/src/jobs/schedule-tick.ts`:
 | `connection_health`       | Every 4 h                                                   |
 | `structure_sync`          | Every 45 min per enabled profile                            |
 | `metrics_sync`            | Once daily per enabled profile, after 05:00 UTC (yesterday) |
-| `recent_window_resync`    | Once daily per enabled profile, trailing 14 days            |
+| `recent_window_resync`    | Every 6 h by default, trailing 14 complete days |
+| `metrics_backfill` | Each tick checks 60 complete UTC days for missing reports after regular jobs are queued |
 | `fx_sync`                 | Once daily after 17:00 UTC — Frankfurter rate top-up into `fx_rates` (workspace-global) |
 | `recommendation_run`      | Chained by `metrics_sync` after a complete import           |
 
 Two deliberate design points:
 
 - `recommendation_run` is **never scheduled directly**. It runs only after a
-  metrics sync in which every report family completed, so recommendations are
-  never generated from a partial dataset. A 48-hour freshness gate
+  regular metrics sync in which every requested report family completed.
+  Older gaps can remain. A repair alone cannot refresh the 48-hour gate
   (`RECOMMENDATION_FRESHNESS_HOURS`) skips the run when data is stale.
 - `recent_window_resync` exists because Amazon attribution lags: conversions
   keep landing on recent days after the first import, so the trailing 14-day
-  window (`RECENT_WINDOW_DAYS`) is re-imported daily and idempotent upserts
+  window (`RECENT_WINDOW_DAYS`) is re-imported every six hours by default and idempotent upserts
   correct the fact rows.
 
 ## Design rules

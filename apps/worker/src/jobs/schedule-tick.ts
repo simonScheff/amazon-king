@@ -18,6 +18,7 @@ import type { JobDeps } from "./types.js";
  *   `recentWindowResyncIntervalMs` (default 6 h) — Amazon revises recent
  *   days intra-day (traffic validation up to 72 h, attribution lag), so the
  *   trailing window is re-imported on an interval, not a daily clock gate
+ * - metrics_backfill: scan the prior 60 complete UTC days after regular work
  * - connection_health: every 4 hours
  * - fx_sync: once daily after 17:00 UTC (the day's ECB fixing, ~16:00 CET,
  *   is published by then); workspace-global, not per-profile
@@ -101,6 +102,22 @@ export function createScheduleTickHandler(deps: JobDeps): JobHandler {
           profileId: profile.id,
         });
         mark(resyncKey);
+      }
+    }
+
+    // Register regular work first so the scan sees its reserved dates.
+    // A repair must never prevent the recurring scheduler from rearming.
+    for (const profile of profiles) {
+      try {
+        await deps.store.planBackfill(profile, {
+          today,
+          recentDays: deps.config.recentWindowDays,
+        });
+      } catch (error) {
+        logger.error(
+          { err: error, profileId: profile.id },
+          "Report gap scan failed",
+        );
       }
     }
 

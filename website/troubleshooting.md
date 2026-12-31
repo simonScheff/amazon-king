@@ -93,8 +93,7 @@ check the worker logs for a failed `profile_discovery` job.
 **Cause.** Common reasons, in order of likelihood:
 
 1. The profile is not enabled (they start disabled).
-2. Metrics only import once daily after Amazon data settles (05:00 UTC), so a
-   freshly connected account has nothing until then.
+2. The worker has not yet completed the reports for the selected dates.
 3. The sync failed.
 
 **Fix.** Enable the profile, then trigger a manual sync
@@ -102,6 +101,21 @@ check the worker logs for a failed `profile_discovery` job.
 UTC days, covering every optimizer evidence window. Check
 `GET /api/system/data-freshness` for `lastSuccessAt` and `completeThrough`
 per profile and dataset, and the worker logs for failed `metrics_sync` jobs.
+
+### Daily profitability has a gap or a partial total
+
+Check the tooltip for missing markets, KDP imports or book economics.
+Switch to a single market to check its own results. In **Sync status**,
+expand the missing dates for each market. The newest metric date can be
+later than a gap. A completed report with no charges confirms zero spend.
+
+Keep the worker running with a connected, enabled profile. It checks the
+last 60 complete UTC days every 15 minutes by default. The open chart
+checks for updates every minute, or every ten seconds during imports.
+If recovery failed, check the worker logs and connection, then try **Sync
+now** after resolving the cause. Requests can time out or exhaust retries.
+Older gaps remain visible in the selected period and fall outside automatic
+recovery. Missing KDP data requires a KDP report import.
 
 ### No recommendations appear
 

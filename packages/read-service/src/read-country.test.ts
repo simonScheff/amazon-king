@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@amazon-king/database", () => ({
   audit: {},
+  coverage: { load: vi.fn(async () => []) },
   books: {
     getBook: vi.fn(),
   },
@@ -117,6 +118,7 @@ describe("dashboard country filtering", () => {
       null,
     );
     expect(result.previous).toEqual({
+      missingAdDays: [],
       dateRange: { start: "2026-06-15", end: "2026-07-14" },
       totals: {
         impressions: 100,

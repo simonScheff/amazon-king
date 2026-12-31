@@ -85,7 +85,10 @@ export function buildMcpServer(deps: McpServerDeps): McpServer {
     {
       description:
         "Overview KPIs and daily trend: impressions, clicks, spend, ad sales, " +
-        "ACoS/ROAS, and royalty-based profit where book economics exist. Use " +
+        "ACoS and royalty-based profit. Check missingAdDays in both the current " +
+        "and previous windows before comparing totals. Campaign gaps leave partial " +
+        "spend, sales and orders and hide ACoS. Product gaps hide estimated royalties. " +
+        "Either gap hides estimated profit. Use " +
         "country='all' for the FX-converted all-market view. " +
         SEMANTICS,
       inputSchema: z.object({
@@ -350,7 +353,7 @@ export function buildMcpServer(deps: McpServerDeps): McpServer {
     {
       description:
         "Data freshness: recent sync runs per profile and the last successful " +
-        "import per dataset, plus FX-rate sync health. Call this before " +
+        "import per dataset, missing report intervals over 60 completed UTC days, repair progress and FX health. Check coverage before " +
         "drawing conclusions so you can state how current the numbers are.",
       inputSchema: z.object({}),
     },

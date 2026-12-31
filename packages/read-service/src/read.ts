@@ -43,7 +43,7 @@ import {
   recommendations,
   reports,
   structure,
-  type Db,
+  type Pool,
 } from "@amazon-king/database";
 import { z } from "zod";
 import {
@@ -55,6 +55,7 @@ import {
 } from "./date-ranges.js";
 import { ApiError, conflict, notFound } from "./errors.js";
 import { getKdpHistory, listKdpTransactions } from "./kdp-history.js";
+import { freshness, missingDays } from "./coverage.js";
 import { getKdpDailyProfit } from "./daily-profit.js";
 import { getSpendBreakdown, getSpendTree } from "./spend.js";
 import {
@@ -85,7 +86,7 @@ import type {
 /** Read-side service: dashboard, profiles, campaigns, books, recommendations. */
 
 export interface ReadServiceDeps {
-  db: Db;
+  db: Pool;
   config: ReadServiceConfig;
   logger: ReadServiceLogger;
   now?: () => Date;
@@ -374,6 +375,83 @@ function toContractFxRatesStatus(
   };
 }
 
+// Both native and FX summaries use campaign reports for spend and sales,
+// and advertised-product reports for royalties. A gap affects only the
+// metrics that depend on that report, independently in each window.
+function summarizeWindow(
+  facts: {
+    impressions: number;
+    clicks: number;
+    orders: number;
+    units: number;
+  } & (
+    | { cost: string; sales: string }
+    | { costMicros: number; salesMicros: number }
+  ),
+  royalties: readonly {
+    date: string;
+    estimatedRoyalty: string | null;
+    economicsMissing: boolean;
+  }[],
+  gaps: NonNullable<DashboardSummary["missingAdDays"]>,
+  hasProfiles: boolean,
+) {
+  const cost =
+    "costMicros" in facts
+      ? facts.costMicros
+      : microsFromDecimalString(facts.cost);
+  const sales =
+    "salesMicros" in facts
+      ? facts.salesMicros
+      : microsFromDecimalString(facts.sales);
+  const missingCampaign = gaps.some(
+    (day) => day.missingSpendMarkets.length > 0,
+  );
+  const missingRoyalties = new Set(
+    gaps
+      .filter((day) => day.missingRoyaltyMarkets.length > 0)
+      .map((day) => day.date),
+  );
+  const economicsMissing =
+    !hasProfiles ||
+    royalties.some(
+      (row) => row.economicsMissing || row.estimatedRoyalty === null,
+    ) ||
+    (facts.orders > 0 && royalties.length === 0 && !missingRoyalties.size);
+
+  let royalty = 0;
+  const byDate = new Map<string, number>();
+  for (const row of royalties) {
+    if (row.estimatedRoyalty === null) continue;
+    const amount = microsFromDecimalString(row.estimatedRoyalty);
+    royalty += amount;
+    byDate.set(row.date, (byDate.get(row.date) ?? 0) + amount);
+  }
+  const royaltyKnown = !economicsMissing && missingRoyalties.size === 0;
+  const totals: DashboardSummary["totals"] = {
+    impressions: facts.impressions,
+    clicks: facts.clicks,
+    orders: facts.orders,
+    units: facts.units,
+    cost: microsToDecimalString(cost),
+    sales: microsToDecimalString(sales),
+    acos: !missingCampaign && sales > 0 ? cost / sales : null,
+    estimatedRoyalty: royaltyKnown ? microsToDecimalString(royalty) : null,
+    estimatedAdProfit:
+      royaltyKnown && !missingCampaign
+        ? microsToDecimalString(royalty - cost)
+        : null,
+  };
+  return {
+    totals,
+    economicsMissing,
+    royaltyOn: (date: string) =>
+      economicsMissing || missingRoyalties.has(date)
+        ? null
+        : microsToDecimalString(byDate.get(date) ?? 0),
+  };
+}
+
 export function createReadService(deps: ReadServiceDeps): ReadService {
   const { db, config } = deps;
   const now = () => deps.now?.() ?? new Date();
@@ -454,6 +532,21 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
     return pks;
   }
 
+  async function summaryGaps(
+    workspaceId: string,
+    profileIds: string[],
+    bookPks: bigint[] | null,
+    current: DashboardSummary["dateRange"],
+    previous: DashboardSummary["dateRange"],
+    today: string,
+  ) {
+    // Evaluate campaign start conflicts within each requested range. MTD
+    // comparisons can also leave a gap between the two windows.
+    const load = ({ start, end }: DashboardSummary["dateRange"]) =>
+      missingDays(db, workspaceId, profileIds, start, end, today, bookPks);
+    return Promise.all([load(current), load(previous)]);
+  }
+
   /**
    * All-market overview (docs/fx-rates-all-market-plan.md §4): every enabled
    * profile, each fact converted at its own metric date's fixing into one
@@ -470,8 +563,9 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
     bookIds: string[] | undefined,
     currencyParam: string | undefined,
   ): Promise<DashboardSummary> {
-    const { start, end } = dateRange(now(), days);
-    const previous = previousDateRange(now(), days);
+    const asOf = now();
+    const { start, end } = dateRange(asOf, days);
+    const previous = previousDateRange(asOf, days);
     const bookPks = await requireBookPks(workspaceId, bookIds);
     const all = await profiles.listProfilesByWorkspace(db, workspaceId);
     const enabled = all.filter((p) => p.enabled);
@@ -518,6 +612,14 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
     }
 
     const profilePks = enabled.map((p) => p.id);
+    const [missingAdDays, previousGaps] = await summaryGaps(
+      workspaceId,
+      profilePks,
+      bookPks,
+      { start, end },
+      previous,
+      isoDay(asOf),
+    );
     const [
       current,
       previousWindow,
@@ -579,124 +681,40 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
       );
     }
 
-    function royaltyFromSeries(
-      points: readonly {
-        estimatedRoyalty: string | null;
-        economicsMissing: boolean;
-      }[],
-      orders: number,
-    ): { micros: number | null; missing: boolean } {
-      if (enabled.length === 0) {
-        return { micros: null, missing: true };
-      }
-      if (
-        points.some((p) => p.economicsMissing || p.estimatedRoyalty === null)
-      ) {
-        return { micros: null, missing: true };
-      }
-      if (orders > 0 && points.length === 0) {
-        return { micros: null, missing: true };
-      }
-      let total = 0;
-      for (const point of points) {
-        total += microsFromDecimalString(point.estimatedRoyalty ?? "0");
-      }
-      return { micros: total, missing: false };
-    }
-
-    const currentRoyalty = royaltyFromSeries(royaltyRows, current.orders);
-    const previousRoyalty = royaltyFromSeries(
-      previousRoyaltyRows,
-      previousWindow.orders,
+    const { totals, economicsMissing, royaltyOn } = summarizeWindow(
+      current,
+      royaltyRows,
+      missingAdDays,
+      enabled.length > 0,
     );
-    const economicsMissing = currentRoyalty.missing;
-    const estimatedRoyaltyMicros = currentRoyalty.micros;
-    const previousEstimatedRoyaltyMicros = previousRoyalty.missing
-      ? null
-      : previousRoyalty.micros;
+    const comparison = summarizeWindow(
+      previousWindow,
+      previousRoyaltyRows,
+      previousGaps,
+      enabled.length > 0,
+    );
 
-    const royaltyByDate = new Map<string, number | null>();
-    for (const row of royaltyRows) {
-      royaltyByDate.set(
-        row.date,
-        economicsMissing ||
-          row.economicsMissing ||
-          row.estimatedRoyalty === null
-          ? null
-          : microsFromDecimalString(row.estimatedRoyalty),
-      );
-    }
-
-    const currentCostMicros = microsFromDecimalString(current.cost);
-    const currentSalesMicros = microsFromDecimalString(current.sales);
-    const previousCostMicros = microsFromDecimalString(previousWindow.cost);
-    const previousSalesMicros = microsFromDecimalString(previousWindow.sales);
-
-    const daily = dailyRows.map((row) => {
-      const royaltyMicros = economicsMissing
-        ? null
-        : (royaltyByDate.get(row.date) ?? 0);
-      return {
-        date: row.date,
-        cost: microsToDecimalString(microsFromDecimalString(row.cost)),
-        sales: microsToDecimalString(microsFromDecimalString(row.sales)),
-        orders: row.orders,
-        estimatedRoyalty:
-          royaltyMicros === null ? null : microsToDecimalString(royaltyMicros),
-      };
-    });
+    const daily = dailyRows.map((row) => ({
+      date: row.date,
+      cost: microsToDecimalString(microsFromDecimalString(row.cost)),
+      sales: microsToDecimalString(microsFromDecimalString(row.sales)),
+      orders: row.orders,
+      estimatedRoyalty: royaltyOn(row.date),
+    }));
     const lastDataDate = daily.at(-1)?.date ?? null;
 
     return {
       dateRange: { start, end },
       currency: displayCurrency,
       ratesAvailable: true,
-      totals: {
-        impressions: current.impressions,
-        clicks: current.clicks,
-        cost: microsToDecimalString(currentCostMicros),
-        sales: microsToDecimalString(currentSalesMicros),
-        orders: current.orders,
-        units: current.units,
-        acos:
-          currentSalesMicros > 0
-            ? currentCostMicros / currentSalesMicros
-            : null,
-        estimatedRoyalty:
-          estimatedRoyaltyMicros === null
-            ? null
-            : microsToDecimalString(estimatedRoyaltyMicros),
-        estimatedAdProfit:
-          estimatedRoyaltyMicros === null
-            ? null
-            : microsToDecimalString(estimatedRoyaltyMicros - currentCostMicros),
-      },
+      totals,
       previous: {
-        dateRange: { start: previous.start, end: previous.end },
-        totals: {
-          impressions: previousWindow.impressions,
-          clicks: previousWindow.clicks,
-          cost: microsToDecimalString(previousCostMicros),
-          sales: microsToDecimalString(previousSalesMicros),
-          orders: previousWindow.orders,
-          units: previousWindow.units,
-          acos:
-            previousSalesMicros > 0
-              ? previousCostMicros / previousSalesMicros
-              : null,
-          estimatedRoyalty:
-            previousEstimatedRoyaltyMicros === null
-              ? null
-              : microsToDecimalString(previousEstimatedRoyaltyMicros),
-          estimatedAdProfit:
-            previousEstimatedRoyaltyMicros === null
-              ? null
-              : microsToDecimalString(
-                  previousEstimatedRoyaltyMicros - previousCostMicros,
-                ),
-        },
+        dateRange: previous,
+        totals: comparison.totals,
+        missingAdDays: previousGaps,
       },
       economicsMissing,
+      missingAdDays,
       dataCurrentThrough: `${lastDataDate ?? start}T00:00:00.000Z`,
       writesDisabled,
       daily,
@@ -883,14 +901,24 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
           displayCurrency,
         );
       }
-      const { start, end } = dateRange(now(), days);
-      const previous = previousDateRange(now(), days);
+      const asOf = now();
+      const { start, end } = dateRange(asOf, days);
+      const previous = previousDateRange(asOf, days);
       const bookPks = await requireBookPks(workspaceId, bookIds);
       const all = await profiles.listProfilesByWorkspace(db, workspaceId);
       const enabled = all.filter(
         (p) => p.enabled && p.countryCode === countryCode,
       );
 
+      const profilePks = enabled.map((p) => p.id);
+      const [missingAdDays, previousGaps] = await summaryGaps(
+        workspaceId,
+        profilePks,
+        bookPks,
+        { start, end },
+        previous,
+        isoDay(asOf),
+      );
       async function aggregateWindow(windowStart: string, windowEnd: string) {
         let currency: string | null = null;
         let impressions = 0;
@@ -963,7 +991,6 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
         );
       }
 
-      const profilePks = enabled.map((p) => p.id);
       // Royalty is per advertised book per marketplace (profile) per day —
       // never one rate for the whole country. Missing economics on any
       // attributed order hides profit rather than guessing (plan §9).
@@ -991,59 +1018,18 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
         );
       }
 
-      function royaltyFromSeries(
-        points: readonly {
-          estimatedRoyalty: string | null;
-          economicsMissing: boolean;
-        }[],
-        orders: number,
-      ): { micros: number | null; missing: boolean } {
-        if (enabled.length === 0) {
-          return { micros: null, missing: true };
-        }
-        if (
-          points.some((p) => p.economicsMissing || p.estimatedRoyalty === null)
-        ) {
-          return { micros: null, missing: true };
-        }
-        if (orders > 0 && points.length === 0) {
-          return { micros: null, missing: true };
-        }
-        let total = 0;
-        for (const point of points) {
-          total += microsFromDecimalString(point.estimatedRoyalty ?? "0");
-        }
-        return { micros: total, missing: false };
-      }
-
-      const currentRoyalty = royaltyFromSeries(royaltyRows, current.orders);
-      const previousRoyalty = royaltyFromSeries(
-        previousRoyaltyRows,
-        previousWindow.orders,
+      const { totals, economicsMissing, royaltyOn } = summarizeWindow(
+        current,
+        royaltyRows,
+        missingAdDays,
+        enabled.length > 0,
       );
-      const economicsMissing = currentRoyalty.missing;
-      const estimatedRoyaltyMicros = currentRoyalty.micros;
-      const previousEstimatedRoyaltyMicros = previousRoyalty.missing
-        ? null
-        : previousRoyalty.micros;
-
-      const royaltyByDate = new Map<string, number | null>();
-      for (const row of royaltyRows) {
-        if (
-          economicsMissing ||
-          row.economicsMissing ||
-          row.estimatedRoyalty === null
-        ) {
-          royaltyByDate.set(row.date, null);
-          continue;
-        }
-        const currentValue = royaltyByDate.get(row.date);
-        if (currentValue === null) continue;
-        royaltyByDate.set(
-          row.date,
-          (currentValue ?? 0) + microsFromDecimalString(row.estimatedRoyalty),
-        );
-      }
+      const comparison = summarizeWindow(
+        previousWindow,
+        previousRoyaltyRows,
+        previousGaps,
+        enabled.length > 0,
+      );
 
       const dailyByDate = new Map<
         string,
@@ -1052,7 +1038,6 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
           costMicros: number;
           salesMicros: number;
           orders: number;
-          estimatedRoyaltyMicros: number | null;
         }
       >();
       for (const row of dailyRows) {
@@ -1061,9 +1046,6 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
           costMicros: 0,
           salesMicros: 0,
           orders: 0,
-          estimatedRoyaltyMicros: economicsMissing
-            ? null
-            : (royaltyByDate.get(row.date) ?? 0),
         };
         point.costMicros += microsFromDecimalString(row.cost);
         point.salesMicros += microsFromDecimalString(row.sales);
@@ -1081,54 +1063,14 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
           enabled[0]?.currencyCode ??
           "USD") as DashboardSummary["currency"],
         ratesAvailable: latestRateDate !== null,
-        totals: {
-          impressions: current.impressions,
-          clicks: current.clicks,
-          cost: microsToDecimalString(current.costMicros),
-          sales: microsToDecimalString(current.salesMicros),
-          orders: current.orders,
-          units: current.units,
-          acos:
-            current.salesMicros > 0
-              ? current.costMicros / current.salesMicros
-              : null,
-          estimatedRoyalty:
-            estimatedRoyaltyMicros === null
-              ? null
-              : microsToDecimalString(estimatedRoyaltyMicros),
-          estimatedAdProfit:
-            estimatedRoyaltyMicros === null
-              ? null
-              : microsToDecimalString(
-                  estimatedRoyaltyMicros - current.costMicros,
-                ),
-        },
+        totals,
         previous: {
-          dateRange: { start: previous.start, end: previous.end },
-          totals: {
-            impressions: previousWindow.impressions,
-            clicks: previousWindow.clicks,
-            cost: microsToDecimalString(previousWindow.costMicros),
-            sales: microsToDecimalString(previousWindow.salesMicros),
-            orders: previousWindow.orders,
-            units: previousWindow.units,
-            acos:
-              previousWindow.salesMicros > 0
-                ? previousWindow.costMicros / previousWindow.salesMicros
-                : null,
-            estimatedRoyalty:
-              previousEstimatedRoyaltyMicros === null
-                ? null
-                : microsToDecimalString(previousEstimatedRoyaltyMicros),
-            estimatedAdProfit:
-              previousEstimatedRoyaltyMicros === null
-                ? null
-                : microsToDecimalString(
-                    previousEstimatedRoyaltyMicros - previousWindow.costMicros,
-                  ),
-          },
+          dateRange: previous,
+          totals: comparison.totals,
+          missingAdDays: previousGaps,
         },
         economicsMissing,
+        missingAdDays,
         dataCurrentThrough: `${lastDataDate ?? start}T00:00:00.000Z`,
         writesDisabled:
           config.killSwitch || enabled.every((p) => !p.writeEnabled),
@@ -1137,10 +1079,7 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
           cost: microsToDecimalString(row.costMicros),
           sales: microsToDecimalString(row.salesMicros),
           orders: row.orders,
-          estimatedRoyalty:
-            row.estimatedRoyaltyMicros === null
-              ? null
-              : microsToDecimalString(row.estimatedRoyaltyMicros),
+          estimatedRoyalty: royaltyOn(row.date),
         })),
       };
     },
@@ -2738,17 +2677,37 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
         dashboard.dataFreshnessByWorkspace(db, workspaceId),
         fx.getFxSyncStatus(db),
       ]);
+      const status = await freshness(
+        db,
+        workspaceId,
+        rows.filter((r) => r.dataset === "metrics").map((r) => r.profilePk),
+        isoDay(now()),
+      );
       return {
-        profiles: rows.map((row) => ({
-          profileId: row.amazonProfileId,
-          countryCode: row.countryCode,
-          dataset: row.dataset,
-          lastSuccessAt: row.lastSuccessAt
-            ? isoDateTime(row.lastSuccessAt)
-            : null,
-          completeThrough: row.completeThrough,
-          hasCampaigns: row.hasCampaigns,
-        })),
+        profiles: rows.map((row) => {
+          const metrics =
+            row.dataset === "metrics" ? status.get(row.profilePk) : undefined;
+          return {
+            profileId: row.amazonProfileId,
+            countryCode: row.countryCode,
+            dataset: row.dataset,
+            lastSuccessAt: row.lastSuccessAt
+              ? isoDateTime(row.lastSuccessAt)
+              : null,
+            completeThrough: metrics
+              ? metrics.completeThrough
+              : row.completeThrough,
+            ...(metrics
+              ? {
+                  coverage: {
+                    ...metrics.details,
+                    latestMetricDate: row.completeThrough,
+                  },
+                }
+              : {}),
+            hasCampaigns: row.hasCampaigns,
+          };
+        }),
         fxRates: toContractFxRatesStatus(fxStatus, now()),
       };
     },

@@ -123,7 +123,16 @@ export function OverviewPage() {
     isAllMarkets && summary.data ? currency : undefined,
   );
   const totals = summary.data?.totals;
+  const gaps = summary.data?.missingAdDays ?? [];
+  const comparisonGaps = summary.data?.previous.missingAdDays ?? [];
+  const partialCampaigns = gaps.some((day) => day.missingSpendMarkets.length);
+  const partialRoyalties = gaps.some((day) => day.missingRoyaltyMarkets.length);
   const previousTotals = summary.data?.previous.totals;
+  const previousCampaigns = comparisonGaps.some(
+    (day) => day.missingSpendMarkets.length,
+  )
+    ? undefined
+    : previousTotals;
   const deltaLabel = previousDeltaLabel(days);
 
   // Display-only conversion of decimal strings for the delta calculation.
@@ -204,13 +213,19 @@ export function OverviewPage() {
       ) : summary.data ? (
         <>
           <p className="text-sm text-zinc-400">
-            Data current through{" "}
-            <time
-              dateTime={summary.data.dataCurrentThrough}
-              className="font-medium text-zinc-100"
-            >
-              {formatDateTime(summary.data.dataCurrentThrough)}
-            </time>{" "}
+            {summary.data.daily?.length ? (
+              <>
+                Latest metric date{" "}
+                <time
+                  dateTime={summary.data.dataCurrentThrough}
+                  className="font-medium text-zinc-100"
+                >
+                  {formatDate(summary.data.dataCurrentThrough.slice(0, 10))}
+                </time>
+              </>
+            ) : (
+              "No metric rows in this period"
+            )}{" "}
             · {formatDate(summary.data.dateRange.start)} –{" "}
             {formatDate(summary.data.dateRange.end)} ·{" "}
             {isAllMarkets ? (
@@ -230,14 +245,29 @@ export function OverviewPage() {
               </>
             )}
           </p>
+          {gaps.length || comparisonGaps.length ? (
+            <p role="status" className="text-sm text-amber-300">
+              {gaps.length > 0 && (
+                <>
+                  Missing ad reports for {gaps.length}{" "}
+                  {gaps.length === 1 ? "day" : "days"} in this period.{" "}
+                </>
+              )}
+              {comparisonGaps.length > 0 && (
+                <>The comparison period has missing ad reports. </>
+              )}
+              Estimates and comparisons that need those reports are hidden.
+            </p>
+          ) : null}
 
           <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
             <KpiCard
               label="Spend"
+              partial={partialCampaigns}
               value={formatMoney(totals?.cost, currency)}
               delta={percentChange(
                 num(totals?.cost),
-                num(previousTotals?.cost),
+                num(previousCampaigns?.cost),
               )}
               deltaGoodWhenUp={false}
               deltaLabel={deltaLabel}
@@ -245,27 +275,30 @@ export function OverviewPage() {
             />
             <KpiCard
               label="Sales"
+              partial={partialCampaigns}
               value={formatMoney(totals?.sales, currency)}
               delta={percentChange(
                 num(totals?.sales),
-                num(previousTotals?.sales),
+                num(previousCampaigns?.sales),
               )}
               deltaLabel={deltaLabel}
               {...seriesProps("sales")}
             />
             <KpiCard
               label="Orders"
+              partial={partialCampaigns}
               value={formatCount(totals?.orders)}
               suffix={ordersUnitsHint(totals?.orders, totals?.units)}
               suffixTitle={ORDERS_COLUMN_TITLE}
-              delta={percentChange(totals?.orders, previousTotals?.orders)}
+              delta={percentChange(totals?.orders, previousCampaigns?.orders)}
               deltaLabel={deltaLabel}
               {...seriesProps("orders")}
             />
             <KpiCard
               label="ACoS"
+              missing={partialCampaigns && "reports missing"}
               value={formatAcos(totals?.acos)}
-              delta={percentChange(totals?.acos, previousTotals?.acos)}
+              delta={percentChange(totals?.acos, previousCampaigns?.acos)}
               deltaGoodWhenUp={false}
               deltaLabel={deltaLabel}
               {...seriesProps("acos")}
@@ -273,7 +306,11 @@ export function OverviewPage() {
             <KpiCard
               label="Est. royalty"
               value={formatMoney(totals?.estimatedRoyalty, currency)}
-              missing={summary.data.economicsMissing}
+              missing={
+                partialRoyalties
+                  ? "reports missing"
+                  : summary.data.economicsMissing
+              }
               delta={percentChange(
                 num(totals?.estimatedRoyalty),
                 num(previousTotals?.estimatedRoyalty),
@@ -284,7 +321,11 @@ export function OverviewPage() {
             <KpiCard
               label="Est. ad profit"
               value={formatMoney(totals?.estimatedAdProfit, currency)}
-              missing={summary.data.economicsMissing}
+              missing={
+                partialCampaigns || partialRoyalties
+                  ? "reports missing"
+                  : summary.data.economicsMissing
+              }
               delta={percentChange(
                 num(totals?.estimatedAdProfit),
                 num(previousTotals?.estimatedAdProfit),
@@ -310,6 +351,7 @@ export function OverviewPage() {
                 <CardBody>
                   <PerformanceTrendChart
                     daily={summary.data.daily ?? []}
+                    missingAdDays={gaps}
                     currency={currency}
                     showProfit
                     visible={[...visibleSeries]}
@@ -496,17 +538,20 @@ export function OverviewPage() {
               ) : (
                 <ul className="flex flex-col gap-2.5">
                   {visibleFreshness.map((f) => {
-                    const run = latestRunByKey.get(
-                      `${f.profileId}:${f.dataset}`,
-                    );
-                    // A profile with no campaigns can never have metrics —
-                    // "behind" would be misleading there.
+                    const dataset =
+                      f.coverage?.repair === "running" ? "backfill" : f.dataset;
+                    const run = latestRunByKey.get(`${f.profileId}:${dataset}`);
+                    const gaps = f.coverage?.missing ?? [];
+                    const repair = f.coverage?.repair;
                     const noCampaigns =
-                      f.dataset === "metrics" && !f.hasCampaigns;
+                      f.dataset === "metrics" &&
+                      !f.hasCampaigns &&
+                      !gaps.length;
                     const behind =
                       f.dataset === "metrics" &&
                       !noCampaigns &&
-                      (f.completeThrough === null ||
+                      (gaps.length > 0 ||
+                        f.completeThrough === null ||
                         f.completeThrough < expectedThrough);
                     const upToDate =
                       f.dataset === "metrics" &&
@@ -526,12 +571,24 @@ export function OverviewPage() {
                             {countryNameForCode(f.countryCode)}
                           </span>
                           <span className="text-zinc-400">{f.dataset}</span>
-                          {run?.status === "running" ? (
+                          {repair === "failed" ? (
+                            <Badge tone="danger">Recovery failed</Badge>
+                          ) : repair ? (
+                            <Badge tone="info">
+                              {repair === "running"
+                                ? "Recovering reports"
+                                : "Recovery queued"}
+                            </Badge>
+                          ) : null}
+                          {repair === "running" ? null : run?.status ===
+                              "running" || f.coverage?.active ? (
                             <Badge tone="info">syncing…</Badge>
                           ) : run?.status === "failed" ? (
                             <Badge tone="danger" title={run.error ?? undefined}>
                               failed
                             </Badge>
+                          ) : gaps.length ? (
+                            <Badge tone="warning">Missing reports</Badge>
                           ) : upToDate ? (
                             <Badge tone="success">up to date</Badge>
                           ) : noCampaigns ? (
@@ -542,13 +599,38 @@ export function OverviewPage() {
                             </Badge>
                           ) : null}
                           <span className="ml-auto text-xs text-zinc-500">
-                            {f.completeThrough
-                              ? `complete through ${formatDate(f.completeThrough)}`
-                              : f.lastSuccessAt
-                                ? `last completed ${formatDateTime(f.lastSuccessAt)}`
-                                : "never completed"}
+                            {f.coverage?.latestMetricDate && gaps.length
+                              ? "latest data " +
+                                formatDate(f.coverage.latestMetricDate)
+                              : f.completeThrough
+                                ? `complete through ${formatDate(f.completeThrough)}`
+                                : f.lastSuccessAt
+                                  ? `last completed ${formatDateTime(f.lastSuccessAt)}`
+                                  : "never completed"}
                           </span>
                         </div>
+                        {f.coverage && gaps.length > 0 ? (
+                          <details className="text-xs text-amber-300">
+                            <summary className="cursor-pointer">
+                              Missing {formatDate(gaps[0]!.start)}
+                              {gaps[0]!.end !== gaps[0]!.start
+                                ? " – " + formatDate(gaps[0]!.end)
+                                : ""}{" "}
+                              · {gaps.length} report{" "}
+                              {gaps.length === 1 ? "gap" : "gaps"}
+                            </summary>
+                            <p>
+                              Checked {formatDate(f.coverage.start)} –{" "}
+                              {formatDate(f.coverage.end)}
+                            </p>
+                            {gaps.map((g) => (
+                              <p key={g.family + g.start}>
+                                {labelize(g.family)} · {formatDate(g.start)} –{" "}
+                                {formatDate(g.end)}
+                              </p>
+                            ))}
+                          </details>
+                        ) : null}
                         {run?.status === "running" && run.reports.length > 0 ? (
                           <p className="text-xs text-zinc-500">
                             {runProgressText(run)}

@@ -842,6 +842,9 @@ describe("SettingsPage book mapping", () => {
       screen.getByRole("heading", { name: "KDP imports" }),
     ).toBeInTheDocument();
     expect(
+      screen.getByText(/last upload replaces matching sales/i),
+    ).toBeInTheDocument();
+    expect(
       screen.getByRole("button", { name: "Import from KDP report" }),
     ).toBeInTheDocument();
     expect(

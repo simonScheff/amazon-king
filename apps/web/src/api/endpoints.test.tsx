@@ -7,6 +7,7 @@ import {
   useCreateSearchTermExclusion,
   useDashboardSummary,
   useDataFreshness,
+  useKdpDailyProfit,
   useDeleteSearchTermExclusion,
   useEnqueueFxSync,
   useLogout,
@@ -274,6 +275,94 @@ describe("dashboard query hooks", () => {
     expect(String(url)).toContain("currency=EUR");
     expect(String(url)).toContain("books=3%2C7");
     expect(result.current.data?.currency).toBe("EUR");
+  });
+
+  it("observes historical completions after an idle period and stops polling on unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      let revision = "1";
+      let active = false;
+      const fetchSpy = vi.fn(async (url: string) => {
+        const body = url.includes("data-freshness")
+          ? {
+              profiles: [
+                {
+                  profileId: "us",
+                  countryCode: "US",
+                  dataset: "metrics",
+                  hasCampaigns: true,
+                  lastSuccessAt: null,
+                  completeThrough: "2026-12-18",
+                  coverage: {
+                    start: "2026-11-01",
+                    end: "2026-12-30",
+                    active,
+                    revision,
+                    missing: [],
+                    repair: null,
+                    latestMetricDate: "2026-12-30",
+                  },
+                },
+              ],
+              fxRates: {
+                latestRateDate: null,
+                lastRunState: "never_run",
+                lastRunAt: null,
+                lastError: null,
+                stale: true,
+              },
+            }
+          : {
+              start: "2026-12-01",
+              end: "2026-12-30",
+              currency: "USD",
+              ratesAvailable: true,
+              economicsMissing: false,
+              kdpImported: false,
+              postingRoyalty: { total: null, daily: [] },
+              daily: [],
+              reportRevisions: { us: revision },
+            };
+        return Response.json(body);
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const { result, unmount } = renderHook(
+        () => useKdpDailyProfit({ month: "2026-12-01" }),
+        { wrapper: wrapper(client) },
+      );
+      const tick = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      await tick(20);
+      expect(result.current.data?.reportRevisions?.us).toBe("1");
+      active = true;
+      await tick(60000);
+      revision = "2";
+      await tick(10050);
+      await tick(30);
+      expect(result.current.data?.reportRevisions?.us).toBe("2");
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => url.includes("daily-profit")),
+      ).toHaveLength(2);
+      active = false;
+      await tick(10050);
+      const idleCount = fetchSpy.mock.calls.length;
+      await tick(59000);
+      expect(fetchSpy).toHaveBeenCalledTimes(idleCount);
+      await tick(1100);
+      expect(fetchSpy).toHaveBeenCalledTimes(idleCount + 1);
+      unmount();
+      const count = fetchSpy.mock.calls.length;
+      await tick(120000);
+      expect(fetchSpy).toHaveBeenCalledTimes(count);
+      client.clear();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("validates the data-freshness envelope with per-profile rows and FX health", async () => {

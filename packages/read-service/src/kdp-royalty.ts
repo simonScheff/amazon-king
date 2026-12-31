@@ -16,6 +16,7 @@ import {
   kdpSales,
   profiles,
   type Db,
+  type Pool,
 } from "@amazon-king/database";
 import { conflict, notFound } from "./errors.js";
 import { isoDate, isoDateTime } from "./serialize.js";
@@ -30,7 +31,7 @@ import type { AuthContext, RequestMeta } from "./types.js";
  */
 
 export interface KdpRoyaltyDeps {
-  db: Db;
+  db: Pool;
   now?: () => Date;
 }
 
@@ -354,51 +355,56 @@ export async function createKdpRoyaltyImport(
   }
 
   const { import: batch, created } =
-    await kdpRoyaltyImports.insertKdpRoyaltyImport(db, {
-      workspaceId,
-      fileName: input.fileName,
-      payloadSha256: payloadFingerprint(input),
-      periodStart: input.periodStart,
-      periodEnd: input.periodEnd,
-      rowCount: input.rows.length,
-      suggestions,
-      skipped,
-      rows: input.rows,
-    });
-
-  if (created) {
-    // Populate the history table. A replayed upload must not re-populate —
-    // the batch insert is the idempotency gate. The merge is additive:
-    // rows identical to the incoming ones are replaced and everything else
-    // is left alone, so an overlapping later file (every KDP file carries a
-    // previous-month order tail) can never destroy another import's data.
-    await kdpSales.mergeKdpSaleTransactions(
+    await kdpRoyaltyImports.withKdpHistoryTransaction(
       db,
-      toKdpTransactionInputs(
-        workspaceId,
-        batch.id,
-        input.rows,
-        transactionLinks,
-      ),
-    );
-  }
+      workspaceId,
+      async (tx) => {
+        const result = await kdpRoyaltyImports.insertKdpRoyaltyImport(tx, {
+          workspaceId,
+          fileName: input.fileName,
+          payloadSha256: payloadFingerprint(input),
+          periodStart: input.periodStart,
+          periodEnd: input.periodEnd,
+          rowCount: input.rows.length,
+          suggestions,
+          skipped,
+          rows: input.rows,
+        });
 
-  await audit.insertAuditEvent(db, {
-    workspaceId,
-    actorUserId: auth.userId,
-    event: "kdp.royalty_import.create",
-    entityType: "kdp_royalty_import",
-    entityId: batch.id,
-    ip: meta.ip ?? null,
-    sessionId: auth.sessionId,
-    details: {
-      fileName: input.fileName,
-      rowCount: input.rows.length,
-      suggestionCount: suggestions.length,
-      skippedCount: skipped.length,
-      replay: !created,
-    },
-  });
+        const { import: batch, created } = result;
+        // A known workbook reuses its original approvals but can supersede a
+        // different upload. Reconcile sales on every successful upload.
+        await kdpSales.mergeKdpSaleTransactions(
+          tx,
+          toKdpTransactionInputs(
+            workspaceId,
+            batch.id,
+            input.rows,
+            transactionLinks,
+          ),
+        );
+
+        await audit.insertAuditEvent(tx, {
+          workspaceId,
+          actorUserId: auth.userId,
+          event: "kdp.royalty_import.create",
+          entityType: "kdp_royalty_import",
+          entityId: batch.id,
+          ip: meta.ip ?? null,
+          sessionId: auth.sessionId,
+          details: {
+            fileName: input.fileName,
+            rowCount: input.rows.length,
+            suggestionCount: suggestions.length,
+            skippedCount: skipped.length,
+            replay: !created,
+            historyReconciled: true,
+          },
+        });
+
+        return result;
+      },
+    );
 
   return {
     id: batch.id,

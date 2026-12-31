@@ -775,11 +775,25 @@ describe("GET /api/kdp history and transactions", () => {
     daily: [
       {
         date: "2026-08-01",
+        spendStatus: "complete" as const,
+        missingSpendMarkets: [],
+        missingRoyaltyMarkets: [],
         adSpend: "10.0000",
         adRoyalty: "6.8000",
         organicRoyalty: "1.2000",
         totalRoyalty: "8.0000",
         profit: "-2.0000",
+      },
+      {
+        date: "2026-08-02",
+        spendStatus: "missing" as const,
+        missingSpendMarkets: ["DE"],
+        missingRoyaltyMarkets: [],
+        adSpend: null,
+        adRoyalty: "0.0000",
+        organicRoyalty: "4.0000",
+        totalRoyalty: "4.0000",
+        profit: null,
       },
     ],
   };

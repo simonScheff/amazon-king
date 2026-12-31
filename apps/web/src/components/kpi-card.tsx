@@ -8,8 +8,9 @@ interface KpiCardProps {
   suffix?: ReactNode;
   /** Native tooltip on the suffix. */
   suffixTitle?: string;
-  /** When true, show an "economics missing" placeholder instead of a value. */
-  missing?: boolean;
+  /** True uses the default economics message. A string explains another gap. */
+  missing?: boolean | string;
+  partial?: boolean;
   /**
    * Period-over-period change as a fraction (0.12 = +12%); null/undefined
    * hides the delta (no previous-period base).
@@ -33,6 +34,7 @@ export function KpiCard({
   suffix,
   suffixTitle,
   missing = false,
+  partial = false,
   delta,
   deltaGoodWhenUp = true,
   deltaLabel,
@@ -48,7 +50,8 @@ export function KpiCard({
     onToggle ? "cursor-pointer" : "",
   ].join(" ");
 
-  const showDelta = !missing && delta !== null && delta !== undefined;
+  const showDelta =
+    !partial && !missing && delta !== null && delta !== undefined;
   const deltaTone = !showDelta
     ? ""
     : Math.abs(delta) < 0.0005
@@ -59,7 +62,7 @@ export function KpiCard({
 
   const body = (
     <>
-      <p className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
         {swatch ? (
           <span
             aria-hidden
@@ -67,11 +70,14 @@ export function KpiCard({
             style={{ backgroundColor: active ? swatch : "#52525b" }}
           />
         ) : null}
-        {label}
+        {label} {partial && <span className="text-amber-300">Partial</span>}
       </p>
       {missing ? (
         <p className="mt-1.5 text-sm text-zinc-500">
-          — <span className="text-xs">economics missing</span>
+          —{" "}
+          <span className="text-xs">
+            {typeof missing === "string" ? missing : "economics missing"}
+          </span>
         </p>
       ) : (
         <p className="mt-1.5 flex items-baseline gap-2">

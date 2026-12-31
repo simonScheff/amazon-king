@@ -180,6 +180,11 @@ counts, so summing across books and markets needs no FX conversion.
 
 ## Daily profitability card
 
+On Overview, check `missingAdDays` in both the current and previous summary
+windows. Mark campaign totals partial when spend reports are missing. Hide
+comparisons that depend on incomplete reports in either window. The daily
+performance trend must respect each day's gaps when deriving profit or ACoS.
+
 The **Organic data** tab and the **overview** share one "Daily profitability"
 card (`KdpDailyProfitChart` in
 `src/components/kdp-daily-profit-chart.tsx`), fed by `useKdpDailyProfit` →
@@ -192,7 +197,7 @@ A two-button group switches the whole chart between **All KDP royalties** and
 
 - All KDP uses `postingRoyalty.daily`: actual imported KDP royalties by
   `royalty_date`, minus the same day's ad spend. Days no import covers are
-  unknown, never zero, and the cumulative line carries forward.
+  unknown. The cumulative line breaks and resumes from the verified subtotal.
 - Ads only uses `daily[].adRoyalty`: estimated ad-attributed royalties on ad
   metric dates, minus daily ad spend. Missing economics leave those days
   unknown. Organic royalties are excluded, not treated as a separate profit
@@ -203,7 +208,12 @@ purple cumulative-profit line, a period-profit total, and an accessible table
 with each day's royalty, spend, daily profit, and cumulative profit.
 `buildDailyProfitPoints(data, mode)` is the single calculation path for all
 of them. The default is all KDP when an import overlaps the range, otherwise
-ads only.
+ads only. Exclude a day from profit if any selected market lacks spend or
+the selected royalty is unavailable. Count each excluded day once, keep
+known tooltip inputs, and leave today pending outside the completed count.
+`useKdpDailyProfit` watches shared freshness on both pages every 60 seconds
+while visible (10 seconds during imports) and on focus. Changes to completed
+report revisions invalidate profit, summary and country spend together.
 
 On `/kdp-history`, `DailyProfitCard` passes `{ month, books }`; the URL-backed
 `?month=` selector sits in the card header and `?book=` supplies one book. On
@@ -227,6 +237,8 @@ batch review because `GET /api/kdp/imports` returns summaries only. The card
 is also a drop zone (`KdpDropZone` in
 `src/components/kdp-royalty-import.tsx`): dragging a Royalties Estimator
 .xlsx anywhere onto it imports the file, same as the button.
+Every upload refreshes matching sales immediately, even when the file was
+imported before. Repeat uploads reuse the existing approval status.
 Tab badges surface outstanding setup work (unconfigured economics, new
 ASINs). The profiles tab leads with the Workspace card (display currency plus
 the FX rates status row and its **Sync rates now** manual trigger — see the

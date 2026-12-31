@@ -1031,7 +1031,7 @@ function KdpImportsCard() {
       <Card>
         <CardHeader
           title="KDP imports"
-          description="Drag a KDP Royalties Estimator .xlsx onto this card to import it."
+          description="Drop a KDP Royalties Estimator .xlsx here. The last upload replaces matching sales, even if it reports fewer copies."
           action={<KdpImportButton onImported={setKdpBatch} />}
         />
         {kdpBatch ? (

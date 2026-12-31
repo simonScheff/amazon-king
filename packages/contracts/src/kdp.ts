@@ -342,29 +342,41 @@ export const kdpDailyProfitQuerySchema = z
 export type KdpDailyProfitQuery = z.infer<typeof kdpDailyProfitQuerySchema>;
 
 /** One day of the monthly profitability series. */
-export const kdpDailyProfitDaySchema = z.object({
-  date: isoDateSchema,
-  /** Converted ad spend; "0" on ad-free days. */
-  adSpend: nonNegativeDecimalStringSchema,
-  /**
-   * Estimated ad-attributed royalty (facts × book economics); null when
-   * economics were missing for that day.
-   */
-  adRoyalty: nonNegativeDecimalStringSchema.nullable(),
-  /**
-   * max(0, totalRoyalty − adRoyalty); null when the split is unavailable
-   * (economics missing) or no import period covers the day.
-   */
-  organicRoyalty: nonNegativeDecimalStringSchema.nullable(),
-  /**
-   * Real summed KDP royalty for the order date (signed — refunds
-   * go negative); null when no import period covers the day (never imported,
-   * or past a mid-month report's generation date — unknown, not zero).
-   */
-  totalRoyalty: decimalStringSchema.nullable(),
-  /** totalRoyalty − adSpend; null on days no import period covers. */
-  profit: decimalStringSchema.nullable(),
-});
+export const kdpDailyProfitDaySchema = z
+  .object({
+    date: isoDateSchema,
+    /** A completed campaign report can confirm zero even without fact rows. */
+    adSpend: nonNegativeDecimalStringSchema.nullable(),
+    spendStatus: z.enum(["complete", "pending", "missing"]),
+    missingSpendMarkets: z.array(z.string()),
+    missingRoyaltyMarkets: z.array(z.string()),
+    /**
+     * Estimated ad-attributed royalty (facts × book economics); null when
+     * economics were missing for that day.
+     */
+    adRoyalty: nonNegativeDecimalStringSchema.nullable(),
+    /**
+     * max(0, totalRoyalty − adRoyalty); null when the split is unavailable
+     * (economics missing) or no import period covers the day.
+     */
+    organicRoyalty: nonNegativeDecimalStringSchema.nullable(),
+    /**
+     * Real summed KDP royalty for the order date (signed — refunds
+     * go negative); null when no import period covers the day (never imported,
+     * or past a mid-month report's generation date — unknown, not zero).
+     */
+    totalRoyalty: decimalStringSchema.nullable(),
+    /** totalRoyalty − adSpend when both inputs are available. */
+    profit: decimalStringSchema.nullable(),
+  })
+  .refine(
+    (day) =>
+      (day.spendStatus === "complete") === (day.adSpend !== null) &&
+      (day.spendStatus === "missing") === day.missingSpendMarkets.length > 0 &&
+      (day.adSpend !== null || day.profit === null) &&
+      (!day.missingRoyaltyMarkets.length || day.adRoyalty === null),
+    "Inconsistent ad coverage",
+  );
 export type KdpDailyProfitDay = z.infer<typeof kdpDailyProfitDaySchema>;
 
 export const kdpPostingRoyaltyDaySchema = z.object({
@@ -375,6 +387,7 @@ export const kdpPostingRoyaltyDaySchema = z.object({
 export type KdpPostingRoyaltyDay = z.infer<typeof kdpPostingRoyaltyDaySchema>;
 
 export const kdpDailyProfitSchema = z.object({
+  reportRevisions: z.record(z.string(), z.string()).optional(),
   /** Observed day range (echo of the resolved query, both ends inclusive). */
   start: isoDateSchema,
   end: isoDateSchema,

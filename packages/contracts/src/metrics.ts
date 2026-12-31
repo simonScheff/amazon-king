@@ -74,6 +74,11 @@ export const countrySpendQuerySchema = z.object({
 });
 export type CountrySpendQuery = z.infer<typeof countrySpendQuerySchema>;
 
+export const missingAdDaySchema = z.object({
+  date: isoDateSchema,
+  missingSpendMarkets: z.array(z.string()),
+  missingRoyaltyMarkets: z.array(z.string()),
+});
 export const dashboardSummarySchema = z.object({
   dateRange: z.object({
     start: isoDateSchema,
@@ -86,6 +91,7 @@ export const dashboardSummarySchema = z.object({
    * selection so the client can enable or disable the "all markets" option.
    */
   ratesAvailable: z.boolean(),
+  missingAdDays: z.array(missingAdDaySchema).optional(),
   totals: dashboardTotalsSchema,
   /**
    * Totals for the comparison window, powering period-over-period on the
@@ -95,6 +101,7 @@ export const dashboardSummarySchema = z.object({
    * 1–18 Jul), clamping the end day when that month is shorter.
    */
   previous: z.object({
+    missingAdDays: z.array(missingAdDaySchema).optional(),
     dateRange: z.object({
       start: isoDateSchema,
       end: isoDateSchema,

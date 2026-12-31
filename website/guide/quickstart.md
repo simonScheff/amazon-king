@@ -45,14 +45,21 @@ your US market), and both selectors write their choice into the URL.
   display currency, each day's figures converted at that day's rate. A
   **Currency** picker appears next to it while All markets is active.
 - **Six KPI cards** — Spend, Sales, Orders, ACoS, Est. royalty, and Est. ad
-  profit. Clicking a card toggles its series on the trend charts.
+  profit. Clicking a card toggles its series on the trend charts. If a
+  campaign report is missing, Spend, Sales and Orders show **Partial** and
+  ACoS is unavailable. A missing advertised-product report hides estimated
+  royalties. Either gap hides estimated ad profit. A comparison appears
+  only when both periods have the reports that metric needs.
 - **Daily performance and profitability** — spend, sales, and orders over the
   selected range, then one **Daily profitability** card with daily gain/loss
   bars, ad spend, cumulative profit, and a period total. **All KDP royalties**
   uses actual posting-date royalties for overall profit; **Ads only
   (estimated)** uses ad-attributed royalties and excludes organic sales. The
   card follows the country selector (a single market shows that market's
-  native currency) and the product filter.
+  native currency) and the product filter. **Partial profit** counts only
+  completed days with all required reports. Hover over a gap to see the
+  missing markets or inputs. Both Overview and KDP history refresh as
+  reports arrive.
 - **Amber banner** — shown when advertised products have no economics yet.
   Profit-based numbers are withheld, not guessed, until you fill them in.
 - **Top problems & opportunities** — the five highest-priority pending
@@ -125,9 +132,10 @@ fresh profile gets its first structure sync within minutes even if you never
 press anything.
 
 ::: tip
-The first metrics sync only imports yesterday. Give the daily cycle a few days
-to build history before judging recommendations — rules require minimum
-evidence and will stay quiet until the data supports them.
+The daily import covers yesterday. The worker also refreshes the last 14
+days every six hours by default and checks for missing reports in the last
+60 completed UTC days. Check **Sync status** for remaining gaps before
+using a recommendation. **Sync now** still requests the full 60-day window.
 :::
 
 ## 5. Enter book economics

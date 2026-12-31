@@ -330,10 +330,19 @@ Response `200` (DashboardSummary):
 | ratesAvailable     | boolean           | Whether `fx_rates` has any rows; gates the "All markets" option in the UI |
 | totals             | object            | `impressions`, `clicks`, `orders` (ints); `cost`, `sales` (money); `acos` (number \| null); `estimatedRoyalty`, `estimatedAdProfit` (money \| null) |
 | economicsMissing   | boolean           | True when no KDP economics exist for the view      |
-| dataCurrentThrough | timestamp         |                                                    |
+| dataCurrentThrough | timestamp         | Latest daily row, falling back to the start if the series is empty. This does not establish continuous coverage. |
+| missingAdDays      | array             | Completed dates missing campaign or advertised-product reports, with `date`, `missingSpendMarkets` and `missingRoyaltyMarkets`. Totals still include available facts and can be partial. |
 | writesDisabled     | boolean, optional | Kill switch on, or every profile read-only         |
 | daily              | array, optional   | Per-day `{date, cost, sales, orders, estimatedRoyalty}` series |
-| previous           | object            | `{dateRange, totals}` for period-over-period: trailing windows use the immediately preceding same-length range; `days=mtd` uses the same day-of-month range in the previous calendar month (clamped if that month is shorter) |
+| previous           | object            | `{dateRange, totals, missingAdDays}` for comparisons. Trailing windows use the immediately preceding same-length range. `days=mtd` uses the same day-of-month range in the previous calendar month (clamped if that month is shorter). |
+
+Check `missingAdDays` separately for each period. A gap in `missingSpendMarkets`
+means that campaign totals such as spend, sales and orders include only available
+facts. The service returns null for `acos`. A gap in `missingRoyaltyMarkets`
+makes `estimatedRoyalty` null for that day and for the period. Either gap makes
+the period's `estimatedAdProfit` null. Compare each metric only when both
+periods have its required reports. A completed report with no activity counts
+as covered. Today is still pending and does not count as a missing report.
 
 Errors: `409 MIXED_CURRENCY` when a single-country window somehow spans
 currencies; `409 FX_RATES_INCOMPLETE` when `country=all` (or an explicit
@@ -621,14 +630,17 @@ royalty-per-copy suggestions.
   reasons). Re-uploading the identical file replays the existing batch with
   `200` and `alreadyExisted: true`.
 
-A new (non-replayed) import also stores the sales history: the verbatim sale
-rows, merged additively — rows identical to an incoming one are replaced and
-everything else is left alone, so overlapping files (every KDP report
-carries a tail of previous-month orders) can never destroy each other's
-data. Monthly aggregates are derived from those rows at read time, grouped
-by KDP report month (`royaltyDate`), matching the KDP dashboard's display.
-The batch also keeps its normalized rows, so the history can be rebuilt from
-the database alone (`scripts/rebuild-kdp-history.ts`).
+Both `201` and `200` update sales history. Each upload replaces only groups
+matching the workspace, ASIN or ISBN, marketplace, format, order and posting
+dates, currency, royalty type and transaction type. Quantities and amounts
+can change in either direction. If there is no book identifier, quantities
+and amounts must also match. All rows in each incoming group are kept.
+
+Re-uploading a file restores its matching sales even if another report
+changed them in between. It reuses the original batch and its approval
+status. The server saves the batch, history and audit event together.
+Monthly totals use the royalty posting month. The history rebuild script
+uses saved rows in the order each batch last updated history.
 
 ### `GET /api/kdp/imports`
 
@@ -698,14 +710,21 @@ that market in its native currency, with no conversion.
   never needs FX rates; mixing currencies within it is a `409
   MIXED_CURRENCY`.
 - Response `200`: `{ start, end, currency, ratesAvailable, economicsMissing,
-  kdpImported, postingRoyalty, daily }`. `postingRoyalty` is the separate
+  kdpImported, postingRoyalty, reportRevisions, daily }`. `postingRoyalty` is the separate
   KDP-reconciliation view: `{ total, daily }`, where each daily entry is
   `{ date, royalty }` grouped by **royalty posting date** and `total` sums only
   import-covered days (null when no import or FX rates are available). The
   profit `daily` series keeps its order-date basis and contains `{ date,
-  adSpend, adRoyalty, organicRoyalty, totalRoyalty, profit }`, zero-filled
-  over the observed
-  range (capped at today). `organicRoyalty = max(0, totalRoyalty −
+  adSpend, spendStatus, missingSpendMarkets, missingRoyaltyMarkets, adRoyalty,
+  organicRoyalty, totalRoyalty, profit }` through today. `spendStatus` is
+  `complete` for verified dates, `pending` today and `missing` when a required
+  market lacks a completed campaign report. Only verified days can have zero
+  spend. Pending or missing spend makes `adSpend` and `profit` null. A missing
+  advertised-product report leaves `adRoyalty` null even with known spend.
+  The two market lists identify affected countries. When data is available,
+  `reportRevisions` maps each selected Amazon profile ID to an opaque value
+  that changes when reports finish, including historical imports.
+  `organicRoyalty = max(0, totalRoyalty −
   adRoyalty)` — ad-driven sales are in the KDP total too, so the clamp avoids
   double counting; `profit = totalRoyalty − adSpend` is real money and works
   without book economics (only the split needs them; missing economics nulls
@@ -1084,7 +1103,16 @@ workspace-level FX rate health:
       "dataset": "metrics",
       "lastSuccessAt": "2026-08-20T05:12:00.000Z",
       "completeThrough": "2026-08-19",
-      "hasCampaigns": true
+      "hasCampaigns": true,
+      "coverage": {
+        "start": "2026-06-21",
+        "end": "2026-08-19",
+        "latestMetricDate": "2026-08-19",
+        "missing": [],
+        "active": false,
+        "repair": null,
+        "revision": "..."
+      }
     }
   ],
   "fxRates": {
@@ -1097,10 +1125,15 @@ workspace-level FX rate health:
 }
 ```
 
-`hasCampaigns` is false when structure sync has never imported a campaign for
-the profile (a marketplace where the account never advertised); such profiles
-can never have metrics, so the dashboard shows them as "no campaigns" rather
-than "behind".
+Metrics rows include `coverage` for the last 60 complete UTC days. Each
+`missing` entry gives a report `family` and inclusive `start` and `end`.
+`completeThrough` stops before the first gap, or is null when no required
+day is verified from the start. `latestMetricDate` is the newest campaign
+fact and can be later. `active` includes queued and running imports.
+`repair` can be `pending`, `running`, `failed` or null. The dashboard checks
+`revision` to detect completed reports. A successful structure import with
+no campaigns and no conflicting activity can establish that a profile
+needs no reports. `hasCampaigns` alone cannot establish this.
 
 `fxRates.lastRunState` is `succeeded`, `failed`, `running`, or `never_run`
 (no `fx_sync` job yet); `stale` is true when the stored rates lag the last

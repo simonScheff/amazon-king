@@ -13,6 +13,7 @@ import { TerminalJobError, type JobHandler } from "../loop.js";
 import { isoDateString, profilePkSchema, type JobDeps } from "./types.js";
 import {
   buildAllFamilySpecs,
+  buildFamilySpec,
   REPORT_FAMILIES,
   type FamilySpec,
 } from "../report-specs.js";
@@ -73,7 +74,6 @@ export function createMetricsSyncHandler(deps: JobDeps): JobHandler {
       return;
     }
 
-    const syncRunId = await deps.store.createSyncRun(profileId, "metrics");
     // A manual import needs 60 days for the longest optimizer evidence window,
     // while Amazon accepts at most 31 inclusive days per Reporting v3 request.
     // Split inside one queue job so recommendations run only after every chunk
@@ -85,47 +85,84 @@ export function createMetricsSyncHandler(deps: JobDeps): JobHandler {
     const chunkSpecs = dateChunks.map((chunk) =>
       buildAllFamilySpecs(profile.id, chunk.startDate, chunk.endDate),
     );
-    const familySpecs = chunkSpecs.flat();
-    let completed = false;
-    try {
-      for (const specs of chunkSpecs) {
-        await driveChunk(deps, profile, syncRunId, specs, logger);
-      }
-      // The encompassing sync run completes only when every family passed
-      // (plan §8 step 12). Verified via the deterministic fingerprints so
-      // adopted/resumed report jobs count too.
-      const statuses = await Promise.all(
-        familySpecs.map(async (familySpec) => {
-          const job = await deps.store.findReportJobByFingerprint(
-            familySpec.specFingerprint,
-          );
-          return job?.status ?? "missing";
-        }),
-      );
-      if (!statuses.every((status) => status === "complete")) {
-        throw new Error(
-          `Metrics sync incomplete: ${familySpecs.length} report chunks for families ${REPORT_FAMILIES.join(",")} ended as ${statuses.join(",")}`,
-        );
-      }
-      await deps.store.finishSyncRun(syncRunId, "complete");
-      completed = true;
-      // Chain: recommendations are generated after a successful complete
-      // metrics import (plan §8 cadence), never from partial data.
-      await deps.store.enqueueIfNotQueued("recommendation_run", {
-        profileId: profile.id,
-      });
-      logger.info({ profileId, startDate, endDate }, "Metrics sync completed");
-    } catch (error) {
-      if (!completed) {
-        await deps.store.finishSyncRun(
-          syncRunId,
-          "failed",
-          error instanceof Error ? error.message : String(error),
-        );
-      }
-      throw error;
-    }
+    await importChunks(deps, profile, chunkSpecs, "metrics", logger);
   };
+}
+
+const backfillSchema = z.object({
+  profileId: profilePkSchema,
+  startDate: isoDateString,
+  endDate: isoDateString,
+  families: z.array(z.enum(REPORT_FAMILIES)).nonempty(),
+});
+export function createBackfillHandler(deps: JobDeps): JobHandler {
+  return async (payload, { job, logger }) => {
+    const parsed = backfillSchema.parse(payload);
+    const profile = await deps.store.getProfile(parsed.profileId);
+    if (!profile?.enabled) return;
+    const repair = await deps.store.planBackfill(profile, {
+      today: formatIsoDate(deps.now().getTime()),
+      recentDays: deps.config.recentWindowDays,
+      claim: { id: job.id, payload: parsed },
+    });
+    if (!repair) return;
+    const specs = repair.families.map((family) =>
+      buildFamilySpec(family, profile.id, repair.startDate, repair.endDate),
+    );
+    await importChunks(deps, profile, [specs], "backfill", logger);
+  };
+}
+
+async function importChunks(
+  deps: JobDeps,
+  profile: ProfileRecord,
+  chunkSpecs: FamilySpec[][],
+  kind: "metrics" | "backfill",
+  logger: Logger,
+) {
+  const profileId = profile.id;
+  const syncRunId = await deps.store.createSyncRun(profileId, kind);
+  const familySpecs = chunkSpecs.flat();
+  let completed = false;
+  try {
+    for (const specs of chunkSpecs) {
+      await driveChunk(deps, profile, syncRunId, specs, logger);
+    }
+    // The encompassing sync run completes only when every family passed
+    // (plan §8 step 12). Verified via the deterministic fingerprints so
+    // adopted/resumed report jobs count too.
+    const statuses = await Promise.all(
+      familySpecs.map(async (familySpec) => {
+        const job = await deps.store.findReportJobByFingerprint(
+          familySpec.specFingerprint,
+        );
+        return job?.status ?? "missing";
+      }),
+    );
+    if (!statuses.every((status) => status === "complete")) {
+      throw new Error(
+        `Metrics sync incomplete: ${familySpecs.length} report chunks for families ${REPORT_FAMILIES.join(",")} ended as ${statuses.join(",")}`,
+      );
+    }
+    await deps.store.finishSyncRun(syncRunId, "complete");
+    completed = true;
+    if (kind === "backfill") return;
+    // Chain: recommendations are generated after a successful complete
+    // metrics import (plan §8 cadence), never from partial data.
+    await deps.store.enqueueIfNotQueued("recommendation_run", {
+      profileId: profile.id,
+    });
+    logger.info({ profileId, syncRunId }, "Metrics sync completed");
+  } catch (error) {
+    if (!completed) {
+      await deps.store.finishSyncRun(
+        syncRunId,
+        "failed",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    throw error;
+  }
 }
 
 export function splitReportDateRange(

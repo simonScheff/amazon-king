@@ -1,3 +1,4 @@
+import type { DashboardSummary } from "@amazon-king/contracts";
 import {
   Area,
   CartesianGrid,
@@ -38,8 +39,9 @@ interface PerformancePoint {
 
 interface TrendPoint {
   date: string;
-  spend: number;
-  sales: number;
+  spend: number | null;
+  sales: number | null;
+  partial: boolean;
   royalty: number | null;
   profit: number | null;
   orders: number | null;
@@ -65,14 +67,14 @@ function TrendTooltip({
     return null;
   }
   const rows: Array<{ name: string; value: string; color: string }> = [];
-  if (visible.has("spend")) {
+  if (visible.has("spend") && point.spend !== null) {
     rows.push({
       name: "Spend",
       value: formatMoney(point.spend.toFixed(2), currency),
       color: TREND_SERIES_COLORS.spend,
     });
   }
-  if (visible.has("sales")) {
+  if (visible.has("sales") && point.sales !== null) {
     rows.push({
       name: "Attributed sales",
       value: formatMoney(point.sales.toFixed(2), currency),
@@ -120,6 +122,7 @@ function TrendTooltip({
       }}
     >
       <p style={{ margin: 0, marginBottom: 4 }}>{label}</p>
+      {point.partial && <p className="text-amber-300">Missing ad reports</p>}
       {rows.map((row) => (
         <p key={row.name} style={{ margin: 0, color: row.color }}>
           {row.name}: {row.value}
@@ -129,14 +132,60 @@ function TrendTooltip({
   );
 }
 
+// The Overview can have partial market totals, or no campaign row at all.
+// Keep gaps on the date axis so the chart cannot connect across them.
+export function buildTrendPoints(
+  daily: readonly PerformancePoint[],
+  missingAdDays: DashboardSummary["missingAdDays"] = [],
+): TrendPoint[] {
+  const rows = new Map(daily.map((point) => [point.date, point]));
+  const gaps = new Map(missingAdDays.map((day) => [day.date, day]));
+  const dates = [...new Set([...rows.keys(), ...gaps.keys()])].sort();
+  return dates.map((date) => {
+    const point = rows.get(date);
+    const gap = gaps.get(date);
+    const spend = point ? Number(point.cost) : null;
+    const sales = point ? Number(point.sales) : null;
+    const royalty =
+      gap?.missingRoyaltyMarkets.length || point?.estimatedRoyalty == null
+        ? null
+        : Number(point.estimatedRoyalty);
+    return {
+      date,
+      spend,
+      sales,
+      partial: !!gap,
+      royalty,
+      profit:
+        gap || !point || spend === null
+          ? null
+          : point.estimatedAdProfit != null
+            ? Number(point.estimatedAdProfit)
+            : royalty === null
+              ? null
+              : royalty - spend,
+      orders: point?.orders ?? null,
+      acos:
+        !gap?.missingSpendMarkets.length &&
+        sales !== null &&
+        sales > 0 &&
+        spend !== null
+          ? (spend / sales) * 100
+          : null,
+    };
+  });
+}
+
 export function PerformanceTrendChart({
   daily,
+  missingAdDays,
   currency,
   showProfit = false,
   visible,
   markerDate,
 }: {
   daily: readonly PerformancePoint[];
+  missingAdDays?: DashboardSummary["missingAdDays"];
   currency: string;
   showProfit?: boolean;
   /** Series to draw. Defaults to spend/sales/royalty (+ profit when shown). */
@@ -151,28 +200,7 @@ export function PerformanceTrendChart({
     return <EmptyState>No daily trend data available yet.</EmptyState>;
   }
 
-  const data: TrendPoint[] = daily.map((point) => {
-    const royalty =
-      point.estimatedRoyalty === null ? null : Number(point.estimatedRoyalty);
-    const spend = Number(point.cost);
-    const sales = Number(point.sales);
-    return {
-      date: point.date,
-      spend,
-      sales,
-      royalty,
-      // The dashboard summary omits per-day profit; derive it (royalty −
-      // spend) so the tooltip can show it without an API change.
-      profit:
-        point.estimatedAdProfit == null
-          ? royalty === null
-            ? null
-            : royalty - spend
-          : Number(point.estimatedAdProfit),
-      orders: point.orders ?? null,
-      acos: sales > 0 ? (spend / sales) * 100 : null,
-    };
-  });
+  const data = buildTrendPoints(daily, missingAdDays);
   const hasRoyaltyData = data.some((point) => point.royalty !== null);
   const hasProfitData =
     showProfit && data.some((point) => point.profit !== null);
@@ -205,12 +233,17 @@ export function PerformanceTrendChart({
   const profitableBands: Array<{ x1: string; x2: string }> = [];
   if (hasRoyaltyData) {
     data.forEach((point, index) => {
-      if (point.royalty === null || point.royalty <= point.spend) return;
+      if (point.profit === null || point.profit <= 0) return;
       const next = data[index + 1];
       const previous = data[index - 1];
-      if (next) {
+      if (next && !next.partial) {
         profitableBands.push({ x1: point.date, x2: next.date });
-      } else if (previous) {
+      } else if (
+        !next &&
+        previous &&
+        !previous.partial &&
+        profitableBands.at(-1)?.x2 !== point.date
+      ) {
         profitableBands.push({ x1: previous.date, x2: point.date });
       }
     });
@@ -354,7 +387,7 @@ export function PerformanceTrendChart({
               stroke={TREND_SERIES_COLORS.acos}
               strokeDasharray="2 3"
               dot={false}
-              connectNulls
+              connectNulls={!missingAdDays?.length}
             />
           ) : null}
         </ComposedChart>

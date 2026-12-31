@@ -184,6 +184,16 @@ describe("recommendation_run", () => {
     expect(store.recommendations).toHaveLength(0);
   });
 
+  it("does not admit stale metrics after a successful historical repair", async () => {
+    const store = storeWithData();
+    store.syncRuns[0]!.kind = "backfill";
+    await runHandler(
+      createRecommendationRunHandler(makeDeps({ store, now: () => NOW })),
+      PAYLOAD,
+    );
+    expect(store.recommendations).toHaveLength(0);
+  });
+
   it("skips when the last complete metrics sync is stale", async () => {
     const store = storeWithData();
     store.syncRuns[0]!.finishedAt = "2026-08-01T06:00:00.000Z"; // 5 days old

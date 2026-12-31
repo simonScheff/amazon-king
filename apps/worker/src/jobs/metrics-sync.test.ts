@@ -7,7 +7,10 @@ import {
   type ReportSpec,
   type ReportStatus,
 } from "@amazon-king/amazon-ads";
-import { createMetricsSyncHandler } from "./metrics-sync.js";
+import {
+  createBackfillHandler,
+  createMetricsSyncHandler,
+} from "./metrics-sync.js";
 import { buildAllFamilySpecs, buildFamilySpec } from "../report-specs.js";
 import { TerminalJobError } from "../loop.js";
 import {
@@ -151,6 +154,71 @@ function payload() {
 }
 
 describe("metrics_sync", () => {
+  it("repairs only the missing family without refreshing recommendation evidence", async () => {
+    const store = new FakeStore();
+    store.profiles.push(PROFILE);
+    store.coverage.set(PROFILE.id, {
+      id: PROFILE.id,
+      country: "US",
+      revision: "0",
+      from: RANGE.startDate,
+      reports: [],
+    });
+    const { deps, calls } = makeMetricsDeps(store, new FakeStorage());
+    const repair = createBackfillHandler(deps);
+    const input = { ...payload(), families: ["spCampaigns"] };
+    await runHandler(repair, input);
+    await runHandler(repair, input);
+    expect(calls.requestReport).toHaveBeenCalledTimes(1);
+    expect(store.importCalls.map((f) => f.reportType)).toEqual(["spCampaigns"]);
+    expect(
+      store.syncRuns.every(
+        (r) => r.kind === "backfill" && r.status === "complete",
+      ),
+    ).toBe(true);
+    expect(
+      await store.latestCompletedSyncRun(PROFILE.id, "metrics"),
+    ).toBeNull();
+    expect(store.jobs).toHaveLength(0);
+  });
+  it("resumes a delayed repair after a rate limit and a polling timeout", async () => {
+    const store = new FakeStore();
+    store.profiles.push(PROFILE);
+    store.coverage.set(PROFILE.id, {
+      id: PROFILE.id,
+      country: "US",
+      revision: "0",
+      from: RANGE.startDate,
+      reports: [],
+    });
+    let now = Date.parse("2026-08-06T00:00Z");
+    let pending = true;
+    const { deps, calls } = makeMetricsDeps(store, new FakeStorage(), {
+      now: () => new Date(now),
+      getReportStatus: (reportId) => {
+        if (pending) {
+          now += 50 * 60000;
+          return { reportId, state: "queued", amazonStatus: "PENDING" };
+        }
+        return {
+          reportId,
+          state: "downloading",
+          amazonStatus: "SUCCESS",
+          downloadUrl: "https://download.test/" + reportId,
+        };
+      },
+    });
+    calls.requestReport.mockRejectedValueOnce(new Error("429 retry later"));
+    const input = { ...payload(), families: ["spCampaigns"] };
+    const run = () => runHandler(createBackfillHandler(deps), input);
+    await expect(run()).rejects.toThrow(/429/);
+    await expect(run()).rejects.toThrow(/polling timed out/);
+    pending = false;
+    await run();
+    expect(calls.requestReport).toHaveBeenCalledTimes(2);
+    expect(store.importCalls).toHaveLength(1);
+    expect(store.jobs).toHaveLength(0);
+  });
   it("runs all four families end to end and chains a recommendation run", async () => {
     const store = new FakeStore();
     store.profiles.push(PROFILE);

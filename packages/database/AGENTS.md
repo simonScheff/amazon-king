@@ -33,6 +33,11 @@ weaken this check). Local backups: `make backup` (also runs automatically on
   (fingerprint-idempotent per-profile negatives sets with
   `metadata.strategy: "search_term_exclusion"`). Only drafting lives here;
   the guarded apply path stays in apps/api.
+- `repositories/coverage.ts` merges completed report ranges per profile and
+  family. Read coverage before amounts. Scope campaign start bounds by
+  selected books and check conflicting facts. Reservations include queued
+  retries and terminal repair ranges. The worker checks and inserts under
+  the profile lock. Ordinary runnable jobs take priority over repairs.
 - `src/queue.ts` — the PostgreSQL job queue, claiming with
   `FOR UPDATE SKIP LOCKED` plus leases. `enqueueIfNotQueued` enqueues only
   when no pending/running job with a containing payload exists (the API's
@@ -104,20 +109,22 @@ To add a migration, use the `add-migration` skill.
   applying writes real `book_economics` rows through `upsertBookEconomics`.
   The normalized report rows are stored too (`rows` jsonb, migration 0022) so
   the KDP history can be rebuilt from the database alone —
-  `scripts/rebuild-kdp-history.ts` wipes and replays them through
-  `listKdpRoyaltyImportPayloads`; batches predating the column carry `[]` and
-  become rebuildable only by re-uploading the file.
-- `kdp_sale_transactions` (migration 0020, `repositories/kdp-sales.ts`) is the
-  phase-2 KDP history feeding `/kdp-history`: verbatim per-transaction rows
-  (`royalty_date − order_date` is the fulfillment lag). Imports are
-  **additive** (migration 0022): a KDP report is royalty-month scoped and
-  every file carries a tail of previous-month orders, so
-  `mergeKdpSaleTransactions` deletes only rows identical to the incoming ones
-  (every report field — multiplicity survives, since real files contain true
-  duplicate one-copy sales) and inserts the incoming set. No import ever
-  deletes another file's data — the 2026-08-29 incident was the old
-  delete-covered-months model wiping a full month over a one-row tail. The
-  monthly aggregates are **derived at read time** by
+  `scripts/rebuild-kdp-history.ts` uses `listKdpRoyaltyImportPayloads` inside
+  the same workspace transaction as uploads. Replays fill missing pre-0022
+  payloads without changing `applied_at`. A rebuild stops if any current
+  sale depends on a missing payload.
+- `kdp_sale_transactions` (migration 0020, `repositories/kdp-sales.ts`) feeds
+  `/kdp-history`. **The last upload wins per sale group**, including repeated
+  files and reductions. Match on workspace, ASIN or ISBN, marketplace, format,
+  order and posting dates, currency, royalty type and transaction type.
+  Without a book identifier, keep the old exact amount and quantity checks.
+  Insert every matching row from the file, including genuine duplicates.
+  Never replace a whole month. An August upload with one July order once
+  erased July's sales. The workspace advisory lock covers the batch, merge
+  and audit event. For rebuilds, use the last `kdp.royalty_import.create`
+  audit ID with `historyReconciled: true` per batch. Older batches replay
+  first in creation order because legacy repeat uploads left history alone.
+  The monthly aggregates are **derived at read time** by
   `listKdpMonthlyBookSales` (the old `kdp_monthly_book_sales` table was
   dropped), grouped by KDP report month — `date_trunc('month', royalty_date)`,
   matching the KDP dashboard's own display; order-date months are never used

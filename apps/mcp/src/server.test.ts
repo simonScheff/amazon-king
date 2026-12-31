@@ -14,7 +14,20 @@ const WORKSPACE = "workspace-1";
 function fakeRead(overrides: Partial<ReadService> = {}): ReadService {
   return {
     listProfiles: vi.fn(async () => []),
-    dashboardSummary: vi.fn(async () => ({ currency: "USD" })),
+    dashboardSummary: vi.fn(async () => ({
+      currency: "USD",
+      missingAdDays: [],
+      previous: {
+        totals: { cost: "3.0000", acos: null, estimatedAdProfit: null },
+        missingAdDays: [
+          {
+            date: "2026-08-01",
+            missingSpendMarkets: ["US"],
+            missingRoyaltyMarkets: [],
+          },
+        ],
+      },
+    })),
     dashboardCountrySpend: vi.fn(async () => ({ rows: [] })),
     listCampaigns: vi.fn(async () => []),
     getCampaignDetail: vi.fn(async () => null),
@@ -29,7 +42,20 @@ function fakeRead(overrides: Partial<ReadService> = {}): ReadService {
     getConversionResolutionContext: vi.fn(async () => null),
     listChangeSets: vi.fn(async () => []),
     listSyncRuns: vi.fn(async () => []),
-    dataFreshness: vi.fn(async () => ({ profiles: [], fxRates: null })),
+    dataFreshness: vi.fn(async () => ({
+      profiles: [
+        {
+          dataset: "metrics",
+          coverage: {
+            repair: "pending",
+            missing: [
+              { family: "spCampaigns", start: "2026-12-19", end: "2026-12-29" },
+            ],
+          },
+        },
+      ],
+      fxRates: null,
+    })),
     ...overrides,
   } as unknown as ReadService;
 }
@@ -81,9 +107,16 @@ describe("MCP tool surface", () => {
   });
 
   it("scopes dashboard summary calls to the workspace and forwards filters", async () => {
-    await client.callTool({
+    const result = await client.callTool({
       name: "get_dashboard_summary",
       arguments: { days: 14, country: "all", currency: "EUR", books: ["b1"] },
+    });
+    expect(JSON.parse(textOf(result))).toMatchObject({
+      missingAdDays: [],
+      previous: {
+        totals: { cost: "3.0000", acos: null, estimatedAdProfit: null },
+        missingAdDays: [{ missingSpendMarkets: ["US"] }],
+      },
     });
     expect(read.dashboardSummary).toHaveBeenCalledWith(
       WORKSPACE,
@@ -199,7 +232,16 @@ describe("MCP tool surface", () => {
   });
 
   it("combines sync runs and freshness in get_sync_status", async () => {
-    await client.callTool({ name: "get_sync_status", arguments: {} });
+    const result = await client.callTool({
+      name: "get_sync_status",
+      arguments: {},
+    });
+    expect(JSON.parse(textOf(result)).freshness.profiles[0].coverage).toEqual({
+      repair: "pending",
+      missing: [
+        { family: "spCampaigns", start: "2026-12-19", end: "2026-12-29" },
+      ],
+    });
     expect(read.listSyncRuns).toHaveBeenCalledWith(WORKSPACE);
     expect(read.dataFreshness).toHaveBeenCalledWith(WORKSPACE);
   });

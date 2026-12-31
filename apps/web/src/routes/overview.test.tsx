@@ -1,5 +1,6 @@
 import type {
   CountrySpend,
+  DashboardSummary,
   DataFreshness,
   FxRatesStatus,
   Recommendation,
@@ -68,6 +69,9 @@ const dailyProfit = {
   daily: [
     {
       date: "2026-08-20",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "10.0000",
       adRoyalty: "6.8000",
       organicRoyalty: "1.2000",
@@ -86,6 +90,7 @@ const mocks = vi.hoisted(() => ({
   freshnessProfiles: [] as DataFreshness[],
   countrySpend: undefined as CountrySpend | undefined,
   summaryRequest: undefined as { days: unknown; country: unknown } | undefined,
+  summary: {} as Partial<DashboardSummary>,
   saveSettings: vi.fn(),
 }));
 
@@ -114,6 +119,7 @@ vi.mock("../api/endpoints", () => ({
         economicsMissing: true,
         dataCurrentThrough: "2026-08-20T12:00:00.000Z",
         daily: [],
+        ...mocks.summary,
       },
     };
   },
@@ -183,10 +189,96 @@ beforeEach(() => {
   mocks.freshnessProfiles = [];
   mocks.countrySpend = undefined;
   mocks.summaryRequest = undefined;
+  mocks.summary = {};
   mocks.saveSettings.mockReset();
 });
 
 afterEach(() => cleanup());
+
+describe("OverviewPage report coverage", () => {
+  const totals = {
+    ...emptyTotals,
+    cost: "12.0000",
+    sales: "40.0000",
+    orders: 2,
+    units: 2,
+    acos: 0.3,
+    estimatedRoyalty: "18.0000",
+    estimatedAdProfit: "6.0000",
+  };
+  const previous = {
+    dateRange: { start: "2026-06-22", end: "2026-07-21" },
+    totals,
+  };
+  const gap = {
+    date: "2026-08-12",
+    missingSpendMarkets: ["US"],
+    missingRoyaltyMarkets: [],
+  };
+  const card = (name: RegExp) => screen.getByRole("button", { name });
+
+  it("marks partial campaign totals and hides unreliable KPIs and changes", () => {
+    mocks.summary = {
+      totals: { ...totals, acos: null, estimatedAdProfit: null },
+      previous,
+      economicsMissing: false,
+      missingAdDays: [gap],
+    };
+    render(<OverviewPage />);
+    expect(card(/^Spend Partial/)).toHaveTextContent("$12.00");
+    expect(card(/^Sales Partial/)).toHaveTextContent("$40.00");
+    expect(card(/^Orders Partial/)).toHaveTextContent("2");
+    expect(card(/^ACoS/)).toHaveTextContent("reports missing");
+    expect(card(/^Est. ad profit/)).toHaveTextContent("reports missing");
+    expect(card(/^Est. royalty/)).toHaveTextContent("$18.00");
+    expect(screen.getAllByText(/vs previous MTD/)).toHaveLength(1);
+    expect(screen.queryByText(/economics missing/)).not.toBeInTheDocument();
+  });
+
+  it("retains campaign comparisons for a missing advertised-product report", () => {
+    mocks.summary = {
+      totals: { ...totals, estimatedRoyalty: null, estimatedAdProfit: null },
+      previous,
+      economicsMissing: false,
+      missingAdDays: [
+        { ...gap, missingSpendMarkets: [], missingRoyaltyMarkets: ["US"] },
+      ],
+    };
+    render(<OverviewPage />);
+    expect(card(/^ACoS/)).toHaveTextContent("30.0%");
+    expect(screen.getAllByText(/vs previous MTD/)).toHaveLength(4);
+    expect(screen.getAllByText("reports missing")).toHaveLength(2);
+    expect(screen.queryByText("Partial")).not.toBeInTheDocument();
+  });
+
+  it("hides changes against a partial baseline without hiding current totals", () => {
+    mocks.summary = {
+      totals,
+      economicsMissing: false,
+      missingAdDays: [],
+      previous: {
+        ...previous,
+        totals: {
+          ...totals,
+          acos: null,
+          estimatedAdProfit: null,
+          estimatedRoyalty: null,
+        },
+        missingAdDays: [
+          { ...gap, date: "2026-07-12", missingRoyaltyMarkets: ["US"] },
+        ],
+      },
+    };
+    render(<OverviewPage />);
+    expect(
+      screen.getByText(/comparison period has missing ad reports/),
+    ).toBeInTheDocument();
+    expect(card(/^Est. ad profit/)).toHaveTextContent("$6.00");
+    expect(card(/^ACoS/)).toHaveTextContent("30.0%");
+    expect(screen.queryByText(/vs previous MTD/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Partial")).not.toBeInTheDocument();
+  });
+});
 
 describe("OverviewPage pending recommendations", () => {
   it("shows when each pending finding was created", () => {
@@ -362,6 +454,31 @@ describe("OverviewPage sync status", () => {
     expect(screen.queryByText("profile-us")).toBeNull();
   });
 
+  it("does not show a newer metric as proof of complete historical coverage", () => {
+    mocks.freshnessProfiles = [
+      {
+        ...metricsRow,
+        completeThrough: "2026-12-18",
+        coverage: {
+          start: "2026-11-01",
+          end: "2026-12-30",
+          latestMetricDate: "2026-12-30",
+          revision: "42",
+          active: true,
+          repair: "running",
+          missing: [
+            { start: "2026-12-19", end: "2026-12-29", family: "spCampaigns" },
+          ],
+        },
+      },
+    ];
+    render(<OverviewPage />);
+    expect(screen.getByText("Recovering reports")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Missing Dec 19, 2026 – Dec 29, 2026/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("up to date")).toBeNull();
+  });
   it("shows up to date when metrics are complete through yesterday", () => {
     mocks.freshnessProfiles = [{ ...metricsRow, completeThrough: yesterday }];
     render(<OverviewPage />);

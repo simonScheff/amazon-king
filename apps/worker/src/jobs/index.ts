@@ -2,7 +2,10 @@ import type { JobHandler } from "../loop.js";
 import type { JobDeps } from "./types.js";
 import { createProfileDiscoveryHandler } from "./profile-discovery.js";
 import { createStructureSyncHandler } from "./structure-sync.js";
-import { createMetricsSyncHandler } from "./metrics-sync.js";
+import {
+  createMetricsSyncHandler,
+  createBackfillHandler,
+} from "./metrics-sync.js";
 import { createRecentWindowResyncHandler } from "./recent-window-resync.js";
 import { createRecommendationRunHandler } from "./recommendation-run.js";
 import { createConnectionHealthHandler } from "./connection-health.js";
@@ -14,6 +17,7 @@ export const JOB_TYPES = [
   "profile_discovery",
   "structure_sync",
   "metrics_sync",
+  "metrics_backfill",
   "recent_window_resync",
   "recommendation_run",
   "connection_health",
@@ -26,6 +30,7 @@ export function createJobHandlers(deps: JobDeps): Record<string, JobHandler> {
     profile_discovery: createProfileDiscoveryHandler(deps),
     structure_sync: createStructureSyncHandler(deps),
     metrics_sync: createMetricsSyncHandler(deps),
+    metrics_backfill: createBackfillHandler(deps),
     recent_window_resync: createRecentWindowResyncHandler(deps),
     recommendation_run: createRecommendationRunHandler(deps),
     connection_health: createConnectionHealthHandler(deps),

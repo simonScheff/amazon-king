@@ -1,6 +1,7 @@
 import { createLogger } from "@amazon-king/observability";
 import type { Logger } from "pino";
-import type { Job } from "@amazon-king/database";
+import { nextBackfill, type Scan } from "./backfill.js";
+import type { Job, coverage } from "@amazon-king/database";
 import type { WorkerConfig } from "./config.js";
 import { loadConfig } from "./config.js";
 import type {
@@ -160,6 +161,29 @@ export class FakeStore implements WorkerStore {
 
   async getProfile(profilePk: string) {
     return this.profiles.find((p) => p.id === profilePk) ?? null;
+  }
+  coverage = new Map<string, coverage.ProfileCoverage>();
+  async planBackfill(profile: ProfileRecord, scan: Scan) {
+    const status = this.coverage.get(profile.id);
+    if (
+      !status ||
+      !profile.enabled ||
+      this.connections.some(
+        (c) => c.id === profile.connectionId && c.status !== "connected",
+      )
+    )
+      return null;
+    const queue = this.jobs
+      .filter(
+        (j) =>
+          ["metrics_sync", "metrics_backfill", "recent_window_resync"].includes(
+            j.type,
+          ) && ["pending", "running", "dead"].includes(j.status),
+      )
+      .map((j) => ({ ...j, ...(j.payload as coverage.Reservation) }));
+    const repair = nextBackfill(status, queue, scan);
+    if (repair && !scan.claim) await this.enqueue("metrics_backfill", repair);
+    return repair;
   }
   async listEnabledProfiles() {
     return this.profiles.filter((p) => p.enabled);

@@ -157,6 +157,9 @@ const DAILY_PROFIT: KdpDailyProfit = {
   daily: [
     {
       date: "2026-08-01",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "10.0000",
       adRoyalty: "6.8000",
       organicRoyalty: "1.2000",
@@ -409,6 +412,28 @@ describe("KdpHistoryPage", () => {
     });
   });
 
+  it("retains Ads only and drops the warning as missing spend is returned", () => {
+    mocks.dailyProfit = {
+      ...DAILY_PROFIT,
+      daily: [
+        {
+          ...DAILY_PROFIT.daily[0]!,
+          spendStatus: "missing",
+          adSpend: null,
+          profit: null,
+          missingSpendMarkets: ["GB"],
+        },
+      ],
+    };
+    const { rerender } = render(<KdpHistoryPage />);
+    const button = screen.getByRole("button", { name: "Ads only (estimated)" });
+    fireEvent.click(button);
+    expect(screen.getByText(/1 day excluded/)).toBeInTheDocument();
+    mocks.dailyProfit = DAILY_PROFIT;
+    rerender(<KdpHistoryPage />);
+    expect(screen.queryByText(/1 day excluded/)).toBeNull();
+    expect(button).toHaveAttribute("aria-pressed", "true");
+  });
   it("keeps the daily-profit month selector in the URL", () => {
     render(<KdpHistoryPage />);
 
@@ -453,6 +478,9 @@ describe("KdpHistoryPage", () => {
       daily: [
         {
           date: "2026-08-01",
+          spendStatus: "complete" as const,
+          missingSpendMarkets: [],
+          missingRoyaltyMarkets: [],
           adSpend: "4.0000",
           adRoyalty: "0.0000",
           organicRoyalty: null,
