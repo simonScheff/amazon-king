@@ -156,6 +156,27 @@ export class FakeDb {
     return row;
   }
 
+  seedCoverage(
+    profile_id: string,
+    date_start: string,
+    date_end: string,
+    reports = [
+      "spCampaigns",
+      "spTargeting",
+      "spSearchTerm",
+      "spAdvertisedProduct",
+    ],
+  ) {
+    for (const report_type of reports)
+      this.tables.reportJobs.push({
+        profile_id,
+        report_type,
+        date_start,
+        date_end,
+        status: "complete",
+      });
+  }
+
   seedProfile(overrides: Partial<FakeRow> = {}): FakeRow {
     const row = {
       id: nextId(),
@@ -2005,6 +2026,20 @@ export class FakeDb {
         },
       },
       {
+        match: "update kdp_royalty_imports set rows",
+        handle: (p) => {
+          const row = t.kdpRoyaltyImports.find(
+            (r) =>
+              r.workspace_id === p[0] &&
+              r.id === p[1] &&
+              Array.isArray(r.rows) &&
+              r.rows.length === 0,
+          );
+          if (row) row.rows = JSON.parse(String(p[2]));
+          return this.ok();
+        },
+      },
+      {
         match: "update kdp_royalty_imports",
         handle: (p) => {
           const row = t.kdpRoyaltyImports.find(
@@ -2036,9 +2071,31 @@ export class FakeDb {
           ),
       },
       {
-        match: "select id, file_name, rows, created_at",
-        handle: (p) =>
-          this.ok(t.kdpRoyaltyImports.filter((r) => r.workspace_id === p[0])),
+        match: "select i.id, i.file_name, i.rows, i.created_at",
+        handle: (p) => {
+          const last = new Map<unknown, number>();
+          for (const event of t.auditEvents) {
+            if (
+              event.workspace_id === p[0] &&
+              event.event === "kdp.royalty_import.create" &&
+              event.entity_type === "kdp_royalty_import" &&
+              (event.details as FakeRow)?.historyReconciled === true
+            ) {
+              last.set(event.entity_id, Number(event.id));
+            }
+          }
+          return this.ok(
+            t.kdpRoyaltyImports
+              .filter((r) => r.workspace_id === p[0])
+              .sort(
+                (a, b) =>
+                  (last.get(a.id) ?? 0) - (last.get(b.id) ?? 0) ||
+                  new Date(a.created_at as string).getTime() -
+                    new Date(b.created_at as string).getTime() ||
+                  Number(a.id) - Number(b.id),
+              ),
+          );
+        },
       },
       {
         // Import coverage windows overlapping a range (listKdpImportPeriods).
@@ -2136,64 +2193,39 @@ export class FakeDb {
         },
       },
       {
-        // mergeKdpSaleTransactions: delete rows identical to the incoming
-        // ones on every report field; the caller then re-inserts them.
-        match: "delete from kdp_sale_transactions",
+        match: "delete from kdp_sale_transactions t using incoming m",
         handle: (p) => {
-          const count = (p[1] as string[]).length;
-          const matches = (row: FakeRow): boolean => {
-            for (let i = 0; i < count; i += 1) {
-              if (
-                row.asin === (p[1] as string[])[i] &&
-                row.marketplace === (p[2] as string[])[i] &&
-                dateOnly(row.order_date) === dateOnly((p[3] as unknown[])[i]) &&
-                dateOnly(row.royalty_date) ===
-                  dateOnly((p[4] as unknown[])[i]) &&
-                row.royalty_type === (p[5] as string[])[i] &&
-                row.transaction_type === (p[6] as string[])[i] &&
-                Number(row.net_units) === Number((p[7] as number[])[i]) &&
-                Number(row.royalty) === Number((p[8] as unknown[])[i]) &&
-                row.currency === (p[9] as string[])[i] &&
-                row.format === (p[10] as string[])[i]
-              ) {
-                return true;
-              }
-            }
-            return false;
-          };
+          const incoming = JSON.parse(String(p[2])) as FakeRow[];
+          const matches = (old: FakeRow, row: FakeRow) =>
+            old.workspace_id === p[0] &&
+            old.asin === row.asin &&
+            old.marketplace === row.marketplace &&
+            dateOnly(old.order_date) === dateOnly(row.order_date) &&
+            dateOnly(old.royalty_date) === dateOnly(row.royalty_date) &&
+            old.royalty_type === row.royalty_type &&
+            old.transaction_type === row.transaction_type &&
+            old.currency === row.currency &&
+            old.format === row.format &&
+            (row.asin !== "" ||
+              (old.net_units === row.net_units &&
+                Number(old.royalty) === Number(row.royalty)));
           const kept = t.kdpSaleTransactions.filter(
-            (row) => !(row.workspace_id === p[0] && matches(row)),
+            (old) => !incoming.some((row) => matches(old, row)),
           );
-          const removed = t.kdpSaleTransactions.length - kept.length;
           t.kdpSaleTransactions.splice(
             0,
             t.kdpSaleTransactions.length,
             ...kept,
           );
-          return { rows: [], rowCount: removed };
-        },
-      },
-      {
-        match: "insert into kdp_sale_transactions",
-        handle: (p) => {
-          t.kdpSaleTransactions.push({
-            id: nextId(),
-            workspace_id: p[0],
-            import_id: p[1],
-            book_id: p[2],
-            profile_id: p[3],
-            asin: p[4],
-            marketplace: p[5],
-            format: p[6],
-            royalty_type: p[7],
-            transaction_type: p[8],
-            order_date: p[9],
-            royalty_date: p[10],
-            net_units: p[11],
-            royalty: p[12],
-            currency: p[13],
-          });
-          return { rows: [], rowCount: 1 };
+          for (const row of incoming) {
+            t.kdpSaleTransactions.push({
+              id: nextId(),
+              workspace_id: p[0],
+              import_id: p[1],
+              ...row,
+            });
+          }
+          return { rows: [], rowCount: incoming.length };
         },
       },
       {
@@ -3127,6 +3159,36 @@ export class FakeDb {
           return this.ok(db.finalizeSpendRows(groups));
         },
       },
+
+      {
+        match: "/* report coverage */",
+        handle: (p, db) =>
+          this.ok(
+            t.amazonProfiles
+              .filter(
+                (row) =>
+                  db.profileForConnectionWorkspace(p[0], row) &&
+                  (p[1] as string[]).includes(String(row.id)),
+              )
+              .map((row) => {
+                const reports = t.reportJobs.filter(
+                  (r) => r.profile_id === row.id && r.status === "complete",
+                );
+                return {
+                  id: row.id,
+                  country: row.country_code,
+                  from: p[2],
+                  revision: String(reports.length),
+                  reports: reports.map((r) => ({
+                    family: r.report_type,
+                    start: r.date_start,
+                    end: r.date_end,
+                  })),
+                };
+              }),
+          ),
+      },
+      { match: "/* report reservations */", handle: (_, db) => db.ok([]) },
 
       // -- data freshness ---------------------------------------------------------
       {

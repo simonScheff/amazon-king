@@ -29,6 +29,10 @@ network, no real database; the pool is stubbed).
 
 ## Rules
 
+- `get_sync_status` passes through metrics coverage, including missing
+  intervals and repair status. A recent metric row does not establish
+  continuous imports. Keep this tool read-only.
+
 - **Write tools are drafting-only, enumerated, and validated.** Change-set
   drafting and the listed local mutations (recommendation dismissals,
   search-term exclusions, bid policies, campaign-state drafts) are allowed;

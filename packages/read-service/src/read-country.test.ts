@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@amazon-king/database", () => ({
   audit: {},
+  coverage: { load: vi.fn(async () => []) },
   books: {
     getBook: vi.fn(),
   },

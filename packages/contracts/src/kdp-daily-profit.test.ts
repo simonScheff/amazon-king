@@ -88,6 +88,9 @@ describe("kdp daily profit day schema", () => {
   it("accepts signed totals and profits (refund days)", () => {
     const day = kdpDailyProfitDaySchema.parse({
       date: "2026-08-14",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "12.5000",
       adRoyalty: "8.0000",
       organicRoyalty: "0",
@@ -97,10 +100,39 @@ describe("kdp daily profit day schema", () => {
     expect(day.profit).toBe("-6.0000");
   });
 
+  it("keeps unverified spend and dependent profit null without hiding known royalties", () => {
+    const missing = {
+      date: "2026-12-26",
+      spendStatus: "missing",
+      missingSpendMarkets: ["GB"],
+      missingRoyaltyMarkets: [],
+      adSpend: null,
+      adRoyalty: "1.0000",
+      organicRoyalty: "7.0000",
+      totalRoyalty: "8.0000",
+      profit: null,
+    };
+    expect(kdpDailyProfitDaySchema.parse(missing)).toEqual(missing);
+    for (const change of [
+      { adSpend: "0" },
+      { profit: "8" },
+      { missingSpendMarkets: [] },
+      { spendStatus: "complete" },
+      { missingRoyaltyMarkets: ["US"] },
+    ]) {
+      expect(
+        kdpDailyProfitDaySchema.safeParse({ ...missing, ...change }).success,
+      ).toBe(false);
+    }
+  });
+
   it("rejects negative ad spend or negative organic royalty", () => {
     expect(() =>
       kdpDailyProfitDaySchema.parse({
         date: "2026-08-14",
+        spendStatus: "complete" as const,
+        missingSpendMarkets: [],
+        missingRoyaltyMarkets: [],
         adSpend: "-1.0000",
         adRoyalty: null,
         organicRoyalty: null,
@@ -111,6 +143,9 @@ describe("kdp daily profit day schema", () => {
     expect(() =>
       kdpDailyProfitDaySchema.parse({
         date: "2026-08-14",
+        spendStatus: "complete" as const,
+        missingSpendMarkets: [],
+        missingRoyaltyMarkets: [],
         adSpend: "1.0000",
         adRoyalty: "2.0000",
         organicRoyalty: "-0.5000",
@@ -137,6 +172,9 @@ describe("kdp daily profit schema", () => {
       daily: [
         {
           date: "2026-08-01",
+          spendStatus: "complete" as const,
+          missingSpendMarkets: [],
+          missingRoyaltyMarkets: [],
           adSpend: "10.0000",
           adRoyalty: "7.0000",
           organicRoyalty: "3.0000",
@@ -159,6 +197,9 @@ describe("kdp daily profit schema", () => {
       daily: [
         {
           date: "2026-07-15",
+          spendStatus: "complete" as const,
+          missingSpendMarkets: [],
+          missingRoyaltyMarkets: [],
           adSpend: "4.0000",
           adRoyalty: null,
           organicRoyalty: null,

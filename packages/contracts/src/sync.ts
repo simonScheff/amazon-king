@@ -29,11 +29,33 @@ export const syncRunSummarySchema = syncRunSchema.extend({
 });
 export type SyncRunSummary = z.infer<typeof syncRunSummarySchema>;
 
+export const sponsoredProductReportFamilies = [
+  "spCampaigns",
+  "spTargeting",
+  "spSearchTerm",
+  "spAdvertisedProduct",
+] as const;
+export const reportFamilySchema = z.enum(sponsoredProductReportFamilies);
+const reportGapSchema = z.object({
+  start: isoDateSchema,
+  end: isoDateSchema,
+  family: reportFamilySchema,
+});
+export const reportCoverageSchema = z.object({
+  start: isoDateSchema,
+  end: isoDateSchema,
+  latestMetricDate: isoDateSchema.nullable(),
+  missing: z.array(reportGapSchema),
+  revision: z.string(),
+  active: z.boolean(),
+  repair: z.enum(["pending", "running", "failed"]).nullable(),
+});
 export const dataFreshnessSchema = z.object({
   profileId: z.string(),
   countryCode: z.string(),
   dataset: z.string(),
   lastSuccessAt: isoDateTimeSchema.nullable(),
+  coverage: reportCoverageSchema.optional(),
   completeThrough: isoDateSchema.nullable(),
   /**
    * False when the profile has no imported campaigns at all (e.g. a

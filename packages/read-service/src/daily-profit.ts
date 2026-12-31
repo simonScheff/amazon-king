@@ -10,6 +10,7 @@ import {
 import {
   books,
   dashboard,
+  coverage,
   fx,
   identity,
   kdpRoyaltyImports,
@@ -17,6 +18,8 @@ import {
   profiles,
   type Db,
 } from "@amazon-king/database";
+import { dayList, isoDay, utcToday } from "./date-ranges.js";
+import { missingOn } from "./coverage.js";
 import { conflict, notFound } from "./errors.js";
 import { kdpMarketplacesForCountry } from "./kdp-royalty.js";
 
@@ -53,34 +56,10 @@ import { kdpMarketplacesForCountry } from "./kdp-royalty.js";
  * within a covered period, a sale-free day is a real zero.
  */
 
-const DAY_MS = 86_400_000;
-
-function utcToday(now: Date): Date {
-  return new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-  );
-}
-
-function isoDay(date: Date): string {
-  return date.toISOString().slice(0, 10);
-}
-
 /** Last day of a first-of-month ISO date ("2026-08-01" → "2026-08-31"). */
 function monthEnd(month: string): string {
   const [year, mon] = month.split("-").map(Number);
   return isoDay(new Date(Date.UTC(year!, mon!, 0)));
-}
-
-/** Every ISO day in [start, end], ascending. */
-function dayList(start: string, end: string): string[] {
-  const days: string[] = [];
-  const cursor = new Date(`${start}T00:00:00.000Z`);
-  const last = new Date(`${end}T00:00:00.000Z`);
-  while (cursor.getTime() <= last.getTime()) {
-    days.push(isoDay(cursor));
-    cursor.setTime(cursor.getTime() + DAY_MS);
-  }
-  return days;
 }
 
 /**
@@ -147,6 +126,14 @@ export async function getKdpDailyProfit(
 
   const profilePks = enabled.map((p) => p.id);
 
+  const reports = await coverage.load(
+    db,
+    workspaceId,
+    profilePks,
+    start,
+    end,
+    bookPks,
+  );
   let currency = displayCurrency;
   let spendByDate: Map<string, number>;
   let adRoyaltyByDate: Map<string, number | null>;
@@ -309,20 +296,38 @@ export async function getKdpDailyProfit(
     importPeriods.some((period) => period.start <= date && date <= period.end);
   const kdpImported = importPeriods.length > 0;
   const daily: KdpDailyProfitDay[] = dayList(start, end).map((date) => {
-    const adSpend = spendByDate.get(date) ?? 0;
-    // A day without advertised-product facts had no ad sales — a real zero,
-    // not missing data. Only a fact day with missing economics is null.
+    const pending = date === today;
+    const { missingSpendMarkets, missingRoyaltyMarkets } = missingOn(
+      pending ? [] : reports,
+      date,
+    );
+    const spendStatus = pending
+      ? "pending"
+      : missingSpendMarkets.length
+        ? "missing"
+        : "complete";
+    const adSpend =
+      spendStatus === "complete" ? (spendByDate.get(date) ?? 0) : null;
     const adRoyaltyValue = adRoyaltyByDate.get(date);
-    const adRoyalty = adRoyaltyValue === undefined ? 0 : adRoyaltyValue;
+    const adRoyalty =
+      pending || missingRoyaltyMarkets.length
+        ? null
+        : adRoyaltyValue === undefined
+          ? 0
+          : adRoyaltyValue;
     const totalRoyalty = covered(date) ? (kdpByDate.get(date) ?? 0) : null;
     const organicRoyalty =
       totalRoyalty === null || adRoyalty === null
         ? null
         : Math.max(0, totalRoyalty - adRoyalty);
-    const profit = totalRoyalty === null ? null : totalRoyalty - adSpend;
+    const profit =
+      totalRoyalty === null || adSpend === null ? null : totalRoyalty - adSpend;
     return {
       date,
-      adSpend: microsToDecimalString(adSpend),
+      spendStatus,
+      missingSpendMarkets,
+      missingRoyaltyMarkets,
+      adSpend: adSpend === null ? null : microsToDecimalString(adSpend),
       adRoyalty: adRoyalty === null ? null : microsToDecimalString(adRoyalty),
       organicRoyalty:
         organicRoyalty === null ? null : microsToDecimalString(organicRoyalty),
@@ -348,6 +353,12 @@ export async function getKdpDailyProfit(
     : null;
 
   return {
+    reportRevisions: Object.fromEntries(
+      enabled.map((p) => [
+        p.profileId,
+        reports.find((r) => r.id === p.id)?.revision ?? "",
+      ]),
+    ),
     start,
     end,
     currency,

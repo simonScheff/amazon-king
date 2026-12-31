@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Pool } from "./db.js";
+import * as coverage from "./repositories/coverage.js";
 import { createPool } from "./pool.js";
 import { migrate } from "./migrate.js";
 import {
@@ -37,7 +38,9 @@ import {
   listKdpRoyaltyImportPayloads,
   listKdpRoyaltyImports,
   markKdpRoyaltyImportApplied,
+  withKdpHistoryTransaction,
 } from "./repositories/kdp-royalty-imports.js";
+import { insertAuditEvent } from "./repositories/audit.js";
 import {
   listKdpAdUnitsByBookMonth,
   listKdpDailyRoyalty,
@@ -196,6 +199,103 @@ describeIf("integration (TEST_DATABASE_URL)", () => {
        where table_schema = 'public' and table_name = 'job_queue'`,
     );
     expect(tables.rows[0]!.count).toBe("1");
+  });
+
+  it("measures report coverage across empty, overlapping and partial imports in one workspace", async () => {
+    const pk = await seedProfile(pool);
+    const workspace = (
+      await pool.query(
+        "select workspace_id::text w from amazon_connections c join amazon_profiles p on c.id=p.connection_id where p.id=$1",
+        [pk],
+      )
+    ).rows[0].w;
+    const get = async (ws = workspace) =>
+      coverage.load(pool, ws, [pk], "2026-12-01", "2026-12-30");
+    expect(await get("0")).toEqual([]);
+    const run = (
+      await pool.query(
+        "insert into sync_runs(profile_id,kind,status) values($1,'metrics','failed') returning id",
+        [pk],
+      )
+    ).rows[0].id;
+    await pool.query(
+      `insert into report_jobs (profile_id,sync_run_id,report_type,spec_fingerprint,status,date_start,date_end) values
+    ($1,$2,'spCampaigns','early','complete','2026-12-01','2026-12-15'),
+    ($1,$2,'spCampaigns','overlap','complete','2026-12-10','2026-12-18'),
+    ($1,$2,'spCampaigns','late','complete','2026-12-30','2026-12-30'),
+    ($1,$2,'spCampaigns','pending','polling','2026-12-19','2026-12-29')`,
+      [pk, run],
+    );
+    const [profile] = await get();
+    expect(
+      coverage
+        .gaps(profile!, "2026-12-01", "2026-12-30")
+        .filter((g) => g.family === "spCampaigns"),
+    ).toEqual([
+      { family: "spCampaigns", start: "2026-12-19", end: "2026-12-29" },
+    ]);
+    await pool.query(
+      "update report_jobs set status='complete' where spec_fingerprint='pending'",
+    );
+    expect(
+      coverage.covered((await get())[0]!, "spCampaigns", "2026-12-26"),
+    ).toBe(true);
+    await pool.query(
+      "insert into campaigns(profile_id,amazon_campaign_id,name,state,start_date) values ($1,'new','new','PAUSED','2026-12-10')",
+      [pk],
+    );
+    expect((await get())[0]!.from).toBe("2026-12-10");
+    await pool.query(
+      "insert into campaign_metrics_daily(profile_id,campaign_id,metric_date,cost,currency) values ($1,'new','2026-12-05',8,'USD')",
+      [pk],
+    );
+    expect((await get())[0]!.from).toBe("2026-12-01");
+    expect(
+      (await get())[0]!.reports.filter((r) => r.family === "spCampaigns"),
+    ).toEqual([
+      { family: "spCampaigns", start: "2026-12-01", end: "2026-12-30" },
+    ]);
+    await pool.query(
+      "insert into sync_runs(profile_id,kind,status) values ($1,'structure','complete')",
+      [pk],
+    );
+    expect(
+      (
+        await coverage.load(pool, workspace, [pk], "2026-12-01", "2026-12-30", [
+          999n,
+        ])
+      )[0]?.from,
+    ).toBeNull();
+    const repair = await enqueue(pool, "metrics_backfill", {
+      profileId: pk,
+      startDate: "2026-12-01",
+      endDate: "2026-12-18",
+      families: ["spSearchTerm"],
+    });
+    const regular = await enqueue(pool, "metrics_sync", {
+      profileId: pk,
+      startDate: "2026-12-17",
+      endDate: "2026-12-30",
+    });
+    expect(await coverage.reservations(pool, [pk], "2026-12-01")).toHaveLength(
+      2,
+    );
+    expect(
+      (
+        await claim(
+          pool,
+          "coverage-test",
+          ["metrics_backfill", "metrics_sync"],
+          60,
+        )
+      )?.id,
+    ).toBe(regular);
+    await complete(pool, regular, "coverage-test");
+    await claim(pool, "coverage-test", ["metrics_backfill"], 60);
+    await fail(pool, repair, "coverage-test", "terminal", { terminal: true });
+    expect(await coverage.reservations(pool, [pk], "2026-12-01")).toMatchObject(
+      [{ status: "dead", families: ["spSearchTerm"] }],
+    );
   });
 
   it("metric upserts converge on duplicate import", async () => {
@@ -3207,7 +3307,106 @@ describeIf("integration (TEST_DATABASE_URL)", () => {
     ).toBeNull();
   });
 
-  it("kdp sales history: additive merge, derived monthly, royalty-month filters", async () => {
+  it("replays matching KDP groups in upload order and rolls back interrupted uploads", async () => {
+    const { rows } = await pool.query<{ id: string }>(
+      `insert into workspaces (name) values ('kdp revisions') returning id`,
+    );
+    const workspaceId = rows[0]!.id;
+    const sale = {
+      workspaceId,
+      bookId: null,
+      profileId: null,
+      asin: "B0KDPREV01",
+      marketplace: "Amazon.com",
+      format: "paperback",
+      royaltyType: "60%",
+      transactionType: "Standard - Paperback",
+      currency: "USD",
+      orderDate: "2026-11-30",
+      royaltyDate: "2026-12-05",
+      netUnits: 1,
+      royalty: "3.43",
+    };
+    const other = { ...sale, orderDate: "2026-12-01" };
+    const earlier = [sale, sale];
+    const later = [{ ...sale, netUnits: 5, royalty: "17.15" }, other];
+    const upload = (hash: string, group: typeof earlier, interrupt = false) =>
+      withKdpHistoryTransaction(pool, workspaceId, async (db) => {
+        const { import: batch } = await insertKdpRoyaltyImport(db, {
+          workspaceId,
+          fileName: "report.xlsx",
+          payloadSha256: hash.repeat(64),
+          periodStart: sale.royaltyDate,
+          periodEnd: sale.royaltyDate,
+          rowCount: group.length,
+          suggestions: [],
+          skipped: [],
+          rows: group,
+        });
+        await mergeKdpSaleTransactions(
+          db,
+          group.map((row) => ({ ...row, importId: batch.id })),
+        );
+        await insertAuditEvent(db, {
+          workspaceId,
+          event: "kdp.royalty_import.create",
+          entityType: "kdp_royalty_import",
+          entityId: batch.id,
+          details: { historyReconciled: true },
+        });
+        if (interrupt) throw new Error("interrupted");
+        return batch.id;
+      });
+    const total = async () =>
+      (
+        await listKdpDailyRoyalty(pool, workspaceId, {
+          start: sale.royaltyDate,
+          end: sale.royaltyDate,
+          dateBasis: "royalty",
+          marketplaces: null,
+          bookPks: null,
+          displayCurrency: "USD",
+        })
+      )[0]?.royalty;
+
+    const a = await upload("a", earlier);
+    expect(await total()).toBe("6.8600");
+    const b = await upload("b", later);
+    expect(await total()).toBe("20.5800");
+    await expect(upload("a", earlier, true)).rejects.toThrow("interrupted");
+    expect(await total()).toBe("20.5800");
+    // Old replays recorded an audit event but did not change history.
+    await insertAuditEvent(pool, {
+      workspaceId,
+      event: "kdp.royalty_import.create",
+      entityType: "kdp_royalty_import",
+      entityId: a,
+      details: { replay: true },
+    });
+    const ordered = () => listKdpRoyaltyImportPayloads(pool, workspaceId);
+    expect((await ordered()).map((row) => row.id)).toEqual([a, b]);
+    expect(await upload("a", earlier)).toBe(a);
+    expect(await total()).toBe("10.2900");
+    const batches = await ordered();
+    expect(batches.map((row) => row.id)).toEqual([b, a]);
+    await pool.query(
+      "delete from kdp_sale_transactions where workspace_id = $1",
+      [workspaceId],
+    );
+    for (const batch of batches) {
+      await mergeKdpSaleTransactions(
+        pool,
+        (batch.rows as typeof earlier).map((row) => ({
+          ...row,
+          importId: batch.id,
+        })),
+      );
+    }
+    expect(await total()).toBe("10.2900");
+    expect((await listKdpSaleTransactions(pool, workspaceId)).total).toBe(3);
+  });
+
+  it("kdp sales history: overlapping reports, derived monthly, royalty-month filters", async () => {
     const workspace = await pool.query<{ id: string }>(
       `insert into workspaces (name) values ('kdp history') returning id`,
     );

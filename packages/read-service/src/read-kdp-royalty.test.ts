@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeDb } from "@amazon-king/database/testing";
+import { kdpRoyaltyImports } from "@amazon-king/database";
 import type {
   KdpRoyaltyImportInput,
   KdpRoyaltyRow,
@@ -24,7 +25,7 @@ const meta = { ip: "127.0.0.1", userAgent: "test" };
 
 function makeService(db: FakeDb) {
   return createReadService({
-    db: db as never,
+    db: db.asPool() as never,
     config: {} as ReadServiceConfig,
     logger: {} as ReadServiceLogger,
   });
@@ -451,7 +452,7 @@ describe("kdp sales history population", () => {
     });
   });
 
-  it("does not re-populate history on a replayed upload", async () => {
+  it("does not duplicate history on a replayed upload", async () => {
     const db = new FakeDb();
     seedCatalog(db);
     const service = makeService(db);
@@ -462,6 +463,125 @@ describe("kdp sales history population", () => {
 
     expect(second.alreadyExisted).toBe(true);
     expect(db.tables.kdpSaleTransactions).toHaveLength(1);
+  });
+
+  it("recovers missing legacy report rows when the same workbook is uploaded", async () => {
+    const db = new FakeDb();
+    seedCatalog(db);
+    const service = makeService(db);
+    const payload = input([row()]);
+    const first = await service.createKdpRoyaltyImport(auth, payload, meta);
+    db.tables.kdpRoyaltyImports[0]!.rows = [];
+    const replay = await service.createKdpRoyaltyImport(auth, payload, meta);
+    expect(replay.id).toBe(first.id);
+    expect(db.tables.kdpRoyaltyImports[0]!.rows).toEqual(payload.rows);
+    expect(db.tables.kdpSaleTransactions).toHaveLength(1);
+  });
+
+  it("does not infer a revision across books without an ASIN or ISBN", async () => {
+    const db = new FakeDb();
+    seedCatalog(db);
+    const service = makeService(db);
+    const first = input([row({ asin: "" })]);
+    const second = input([
+      row({ asin: "", title: "Other title", royalty: "3.50" }),
+    ]);
+    for (const report of [first, second, first]) {
+      await service.createKdpRoyaltyImport(auth, report, meta);
+    }
+    expect(db.tables.kdpSaleTransactions.map((r) => r.royalty).sort()).toEqual([
+      "3.43",
+      "3.50",
+    ]);
+  });
+
+  it("replaces revised quantities, including earlier orders, without touching other groups", async () => {
+    const db = new FakeDb();
+    seedCatalog(db);
+    const service = makeService(db);
+    const prior = row({ orderDate: "2026-07-31", royaltyDate: "2026-08-05" });
+    const original = row({ netUnits: 3, royalty: "10.29" });
+    const refund = row({
+      transactionType: "Refund",
+      netUnits: -1,
+      royalty: "-3.43",
+    });
+    const others = [
+      refund,
+      row({ asin: "B0OTHER" }),
+      row({ format: "ebook" }),
+      row({ marketplace: "Amazon.ca" }),
+      row({ currency: "CAD" }),
+      row({ royaltyType: "40%" }),
+      row({ royaltyDate: "2026-08-23" }),
+      row({ orderDate: "2026-08-21" }),
+    ];
+    const first = await service.createKdpRoyaltyImport(
+      auth,
+      input([prior, original, ...others]),
+      meta,
+    );
+    const second = await service.createKdpRoyaltyImport(
+      auth,
+      input([
+        { ...prior, netUnits: 2, royalty: "6.86" },
+        { ...original, netUnits: 5, royalty: "17.15" },
+      ]),
+      meta,
+    );
+    const rows = db.tables.kdpSaleTransactions;
+    expect(rows.filter((r) => r.import_id === first.id)).toHaveLength(
+      others.length,
+    );
+    expect(rows.filter((r) => r.import_id === second.id)).toMatchObject([
+      { net_units: 2, royalty: "6.86" },
+      { net_units: 5, royalty: "17.15" },
+    ]);
+    expect(rows).toContainEqual(
+      expect.objectContaining({ transaction_type: "Refund", net_units: -1 }),
+    );
+  });
+
+  it("keeps the latest complete group on decreases, amount-only changes and A → B → A", async () => {
+    const db = new FakeDb();
+    seedCatalog(db);
+    const service = makeService(db);
+    const a = input([row(), row()]);
+    const original = await service.createKdpRoyaltyImport(auth, a, meta);
+    await service.applyKdpRoyaltyImport(
+      auth,
+      original.id,
+      {
+        selections: [{ bookId: "b1", profileId: "amz-us" }],
+      },
+      meta,
+    );
+    const economics = structuredClone(db.tables.bookEconomics);
+    const upload = (rows: KdpRoyaltyRow[]) =>
+      service.createKdpRoyaltyImport(auth, input(rows), meta);
+    await upload([row({ royalty: "3.50" })]);
+    expect(db.tables.kdpSaleTransactions).toMatchObject([
+      { net_units: 1, royalty: "3.50" },
+    ]);
+    await upload([row({ royalty: "3.51" })]);
+    expect(db.tables.kdpSaleTransactions).toMatchObject([
+      { net_units: 1, royalty: "3.51" },
+    ]);
+    const b = await upload([row({ netUnits: 5, royalty: "17.15" })]);
+    const replay = await upload(a.rows);
+    expect(replay.id).toBe(original.id);
+    expect(replay.alreadyExisted).toBe(true);
+    expect(replay.appliedAt).not.toBeNull();
+    expect(db.tables.bookEconomics).toEqual(economics);
+    expect(db.tables.kdpSaleTransactions).toMatchObject([
+      { import_id: original.id, net_units: 1 },
+      { import_id: original.id, net_units: 1 },
+    ]);
+    const payloads = await kdpRoyaltyImports.listKdpRoyaltyImportPayloads(
+      db as never,
+      auth.workspaceId,
+    );
+    expect(payloads.slice(-2).map((p) => p.id)).toEqual([b.id, original.id]);
   });
 
   it("merges an overlapping later file instead of replacing the month", async () => {

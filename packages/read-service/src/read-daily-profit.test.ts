@@ -35,6 +35,8 @@ function setup(now: Date = NOW) {
     country_code: "DE",
     currency_code: "EUR",
   });
+  for (const id of ["profile-us", "profile-de"])
+    db.seedCoverage(id, "2026-07-01", "2026-08-15");
   const service = createReadService({
     db: db as never,
     config: { killSwitch: false } as ApiConfig,
@@ -88,6 +90,100 @@ function dayOf(
 }
 
 describe("kdp daily profit", () => {
+  it("excludes whole days through staggered four-market recovery and distinguishes a real zero", async () => {
+    const { db, service } = setup(new Date("2026-12-31T14:00Z"));
+    db.tables.amazonProfiles[1]!.country_code = "AU";
+    db.seedProfile({
+      id: "profile-ca",
+      profile_id: "amazon-ca",
+      country_code: "CA",
+      connection_id: db.tables.amazonConnections[0]!.id,
+    });
+    db.seedProfile({
+      id: "profile-uk",
+      profile_id: "amazon-uk",
+      country_code: "UK",
+      connection_id: db.tables.amazonConnections[0]!.id,
+    });
+    seedEurRate(db);
+    db.seedKdpRoyaltyImport({
+      period_start: "2026-12-01",
+      period_end: "2026-12-30",
+    });
+    db.seedKdpSaleTransaction({
+      order_date: "2026-12-26",
+      royalty_date: "2026-12-26",
+      royalty: "8.0000",
+    });
+    for (const p of db.tables.amazonProfiles) {
+      db.seedCoverage(String(p.id), "2026-11-01", "2026-12-18");
+      db.seedCoverage(String(p.id), "2026-12-30", "2026-12-30");
+    }
+    const read = (country = "all") =>
+      service.kdpDailyProfit("1", {
+        start: "2026-12-02",
+        end: "2026-12-31",
+        country,
+        books: undefined,
+      });
+    const initial = await read();
+    expect(initial.daily.filter((d) => d.profit !== null)).toHaveLength(18);
+    expect(
+      initial.daily.filter((d) => d.spendStatus === "missing"),
+    ).toHaveLength(11);
+    expect(initial.daily.at(-1)?.spendStatus).toBe("pending");
+    expect(dayOf(initial, "2026-12-26")).toMatchObject({
+      adSpend: null,
+      profit: null,
+      totalRoyalty: "8.0000",
+      missingSpendMarkets: ["AU", "CA", "UK", "US"],
+    });
+    db.seedCoverage("profile-us", "2026-12-19", "2026-12-29");
+    db.seedCoverage("profile-de", "2026-12-19", "2026-12-29");
+    db.seedCampaignMetric({
+      profile_id: "profile-us",
+      metric_date: "2026-12-26",
+      cost: "2.0000",
+    });
+    expect(dayOf(await read(), "2026-12-26").missingSpendMarkets).toEqual([
+      "CA",
+      "UK",
+    ]);
+    expect(dayOf(await read("US"), "2026-12-26").adSpend).toBe("2.0000");
+    db.seedCoverage("profile-ca", "2026-12-19", "2026-12-29");
+    expect(dayOf(await read(), "2026-12-26").missingSpendMarkets).toEqual([
+      "UK",
+    ]);
+    db.seedCoverage("profile-uk", "2026-12-19", "2026-12-29", ["spCampaigns"]);
+    const final = await read();
+    expect(final.daily.filter((d) => d.profit !== null)).toHaveLength(29);
+    expect(dayOf(final, "2026-12-26")).toMatchObject({
+      profit: "6.0000",
+      adSpend: "2.0000",
+      adRoyalty: null,
+      missingRoyaltyMarkets: ["UK"],
+    });
+    expect(dayOf(final, "2026-12-25").adSpend).toBe("0.0000");
+  });
+  it("retains older gaps in the selected window even outside automatic recovery", async () => {
+    const { db, service } = setup(new Date("2026-12-31T00:00Z"));
+    db.seedCoverage("profile-us", "2026-11-01", "2026-12-30");
+    const result = await service.kdpDailyProfit("1", {
+      country: "US",
+      start: "2026-10-31",
+      end: "2026-11-01",
+      books: undefined,
+    });
+    expect(result.daily.map((d) => d.spendStatus)).toEqual([
+      "missing",
+      "complete",
+    ]);
+    expect(
+      (await service.dataFreshness("1")).profiles.find(
+        (p) => p.countryCode === "US" && p.dataset === "metrics",
+      )?.coverage?.missing,
+    ).toEqual([]);
+  });
   it("merges ad spend, estimated ad royalty, and real KDP royalty per day", async () => {
     const { db, service } = setup();
     seedUsBook(db);
@@ -132,8 +228,7 @@ describe("kdp daily profit", () => {
       royalty: "8.00",
       currency: "EUR",
     });
-    // 2026-08-15 (DE): 10 EUR spend → 12.50 USD at Friday's fixing; no
-    // orders → profit −12.50.
+    // Today is incomplete even if early facts exist.
     db.seedCampaignMetric({
       profile_id: "profile-de",
       metric_date: "2026-08-15",
@@ -156,6 +251,9 @@ describe("kdp daily profit", () => {
     expect(result.daily).toHaveLength(15);
     expect(dayOf(result, "2026-08-13")).toEqual({
       date: "2026-08-13",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "0.0000",
       adRoyalty: "0.0000",
       organicRoyalty: "8.0000",
@@ -164,6 +262,9 @@ describe("kdp daily profit", () => {
     });
     expect(dayOf(result, "2026-08-14")).toEqual({
       date: "2026-08-14",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "10.0000",
       adRoyalty: "6.8000",
       organicRoyalty: "3.2000",
@@ -172,14 +273,20 @@ describe("kdp daily profit", () => {
     });
     expect(dayOf(result, "2026-08-15")).toEqual({
       date: "2026-08-15",
-      adSpend: "12.5000",
-      adRoyalty: "0.0000",
-      organicRoyalty: "0.0000",
+      spendStatus: "pending",
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
+      adSpend: null,
+      adRoyalty: null,
+      organicRoyalty: null,
       totalRoyalty: "0.0000",
-      profit: "-12.5000",
+      profit: null,
     });
     expect(dayOf(result, "2026-08-01")).toEqual({
       date: "2026-08-01",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "0.0000",
       adRoyalty: "0.0000",
       organicRoyalty: "0.0000",
@@ -289,6 +396,9 @@ describe("kdp daily profit", () => {
     expect(result.daily).toHaveLength(31);
     expect(dayOf(result, "2026-07-10")).toEqual({
       date: "2026-07-10",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "4.0000",
       adRoyalty: "0.0000",
       organicRoyalty: null,
@@ -342,6 +452,9 @@ describe("kdp daily profit", () => {
     expect(result.economicsMissing).toBe(true);
     expect(dayOf(result, "2026-08-14")).toEqual({
       date: "2026-08-14",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "5.0000",
       adRoyalty: null,
       organicRoyalty: null,
@@ -456,6 +569,9 @@ describe("kdp daily profit", () => {
     expect(result.ratesAvailable).toBe(true);
     expect(dayOf(result, "2026-08-14")).toEqual({
       date: "2026-08-14",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "10.0000",
       adRoyalty: "6.8000",
       organicRoyalty: "3.2000",
@@ -587,6 +703,9 @@ describe("kdp daily profit", () => {
     // the −14.57 loss a zero royalty would report.
     expect(dayOf(result, "2026-08-12")).toEqual({
       date: "2026-08-12",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "14.5700",
       adRoyalty: "20.4000",
       organicRoyalty: null,

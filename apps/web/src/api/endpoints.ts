@@ -281,6 +281,8 @@ export function useSyncRuns() {
     if (wasRunning.current && !anyRunning) {
       qc.invalidateQueries({ queryKey: ["data-freshness"] });
       qc.invalidateQueries({ queryKey: ["dashboard-summary"] });
+      qc.invalidateQueries({ queryKey: ["kdp-daily-profit"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-country-spend"] });
     }
     wasRunning.current = anyRunning;
   }, [anyRunning, qc]);
@@ -398,7 +400,10 @@ export function useSpendTree(
   });
 }
 
-export function useDataFreshness(options?: { poll?: boolean }) {
+export function useDataFreshness(options?: {
+  poll?: boolean;
+  watchReports?: boolean;
+}) {
   const forcePoll = options?.poll ?? false;
   return useQuery({
     queryKey: ["data-freshness"],
@@ -409,10 +414,18 @@ export function useDataFreshness(options?: { poll?: boolean }) {
     // Poll while an fx_sync run is active (mirroring how the overview polls
     // sync runs) — or while forced by a just-triggered manual FX sync the
     // worker has not claimed yet — so the badge flips without a refresh.
+    ...(options?.watchReports
+      ? { refetchOnWindowFocus: "always" as const }
+      : {}),
     refetchInterval: (query) =>
-      forcePoll || query.state.data?.fxRates.lastRunState === "running"
+      forcePoll ||
+      query.state.data?.fxRates.lastRunState === "running" ||
+      (options?.watchReports &&
+        query.state.data?.profiles.some((p) => p.coverage?.active))
         ? 10_000
-        : false,
+        : options?.watchReports
+          ? 60_000
+          : false,
   });
 }
 
@@ -1149,7 +1162,9 @@ export function useKdpDailyProfit(params: {
 }) {
   const { month, start, end, country } = params;
   const books = booksParam(params.books);
-  return useQuery({
+  const qc = useQueryClient();
+  const freshness = useDataFreshness({ watchReports: true });
+  const daily = useQuery({
     queryKey: [
       "kdp-daily-profit",
       month ?? null,
@@ -1164,6 +1179,37 @@ export function useKdpDailyProfit(params: {
         schema: kdpDailyProfitSchema,
       }),
   });
+
+  // Observe imports on both routes, including runs which started and ended
+  // between polls. Compare the chart's first snapshot too (page-load race).
+  const handled = useRef<string | null>(null);
+  useEffect(() => {
+    const revisions = daily.data?.reportRevisions;
+    if (!freshness.data || !revisions) return;
+    const changed = freshness.data.profiles.filter(
+      (p) =>
+        p.coverage &&
+        p.profileId in revisions &&
+        revisions[p.profileId] !== p.coverage.revision,
+    );
+    if (!changed.length) {
+      handled.current = null;
+      return;
+    }
+    const key = JSON.stringify(
+      changed.map((p) => [p.profileId, p.coverage?.revision]),
+    );
+    if (handled.current === key) return;
+    handled.current = key;
+    for (const name of [
+      "kdp-daily-profit",
+      "dashboard-summary",
+      "dashboard-country-spend",
+    ]) {
+      void qc.invalidateQueries({ queryKey: [name] });
+    }
+  }, [qc, freshness.data, daily.data]);
+  return daily;
 }
 
 export function useCreateKdpRoyaltyImport() {

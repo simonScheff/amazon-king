@@ -47,6 +47,13 @@ before the loop starts, when nothing can legitimately be in flight.
     (default 6 h), not on the daily 05:00 UTC gate: Amazon revises recent
     days intra-day (traffic validation up to 72 h, attribution lag), so a
     shorter interval picks up corrections sooner
+- `metrics_backfill` — after scheduling ordinary work, check 60 complete UTC
+  days for missing report families. `store.planBackfill` serializes reservations
+  on the enabled, connected profile row and rechecks coverage at claim.
+  `src/backfill.ts` skips reserved and exhausted intervals. Claim ordinary
+  work first. Reuse the metrics pipeline for the oldest matching chunk
+  (up to 31 days), record a `backfill` run and never chain recommendations
+  or count the repair as a regular sync.
 - `fx_sync` — workspace-global daily Frankfurter rate top-up into `fx_rates`;
   scheduled by `schedule_tick` after 17:00 UTC, base URL from
   `FX_RATES_BASE_URL`. Self-healing on historical gaps: when facts (including

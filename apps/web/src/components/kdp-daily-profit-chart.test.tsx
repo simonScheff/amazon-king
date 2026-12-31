@@ -30,6 +30,9 @@ const DATA: KdpDailyProfit = {
   daily: [
     {
       date: "2026-08-01",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "10.0000",
       adRoyalty: "6.8000",
       organicRoyalty: "1.2000",
@@ -38,6 +41,9 @@ const DATA: KdpDailyProfit = {
     },
     {
       date: "2026-08-02",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "4.0000",
       adRoyalty: "0.0000",
       organicRoyalty: null,
@@ -46,6 +52,9 @@ const DATA: KdpDailyProfit = {
     },
     {
       date: "2026-08-03",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "1.0000",
       adRoyalty: "3.0000",
       organicRoyalty: "7.0000",
@@ -58,7 +67,7 @@ const DATA: KdpDailyProfit = {
 afterEach(() => cleanup());
 
 describe("buildDailyProfitPoints", () => {
-  it("uses actual posting-date royalties and carries across uncovered days in all-KDP mode", () => {
+  it("uses actual posting-date royalties and leaves gaps on uncovered days in all-KDP mode", () => {
     const points = buildDailyProfitPoints(DATA, "all");
 
     expect(points[0]).toMatchObject({
@@ -71,7 +80,7 @@ describe("buildDailyProfitPoints", () => {
       royalty: null,
       adSpend: 4,
       profit: null,
-      cumulative: 4,
+      cumulative: null,
     });
     expect(points[2]).toMatchObject({
       royalty: 6,
@@ -95,6 +104,89 @@ describe("buildDailyProfitPoints", () => {
 });
 
 describe("KdpDailyProfitChart", () => {
+  it("keeps known royalties, excludes incomplete days once, and restores profit on recovery", () => {
+    const data: KdpDailyProfit = {
+      ...DATA,
+      daily: [
+        { ...DATA.daily[0]!, adSpend: "3.0000" },
+        {
+          ...DATA.daily[1]!,
+          adSpend: null,
+          spendStatus: "missing",
+          missingSpendMarkets: ["CA", "UK"],
+        },
+        {
+          ...DATA.daily[2]!,
+          adSpend: null,
+          spendStatus: "pending",
+          adRoyalty: null,
+        },
+      ],
+      postingRoyalty: {
+        total: "18",
+        daily: [
+          { date: "2026-08-01", royalty: "10" },
+          { date: "2026-08-02", royalty: "8" },
+        ],
+      },
+    };
+    const { rerender } = render(<KdpDailyProfitChart data={data} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "1 of 2 completed days included · 1 day excluded",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Missing ad spend · CA, UK",
+    );
+    expect(screen.getByText("$8.00")).toBeInTheDocument();
+    expect(screen.getAllByText("$7.00").length).toBeGreaterThan(1);
+    expect(buildDailyProfitPoints(data, "ads")[1]).toMatchObject({
+      adSpend: null,
+      profit: null,
+      cumulative: null,
+    });
+    rerender(
+      <KdpDailyProfitChart
+        data={{
+          ...data,
+          daily: [
+            data.daily[0]!,
+            { ...DATA.daily[1]!, adSpend: "2" },
+            data.daily[2]!,
+          ],
+        }}
+      />,
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getAllByText("$13.00").length).toBeGreaterThan(1);
+  });
+  it("separates refunds and confirmed zeros from an entirely unknown period", () => {
+    const data: KdpDailyProfit = {
+      ...DATA,
+      daily: DATA.daily.map((d) => ({
+        ...d,
+        adSpend: null,
+        spendStatus: "missing",
+        missingSpendMarkets: ["US"],
+      })),
+    };
+    const { container } = render(<KdpDailyProfitChart data={data} />);
+    expect(screen.getByRole("status")).toHaveTextContent("0 of 3");
+    expect(container.querySelector(".tabular-nums")).toHaveTextContent("—");
+    const exact = {
+      ...DATA,
+      daily: DATA.daily.map((d) => ({ ...d, adSpend: "0.0000" })),
+      postingRoyalty: {
+        total: "0",
+        daily: DATA.daily.map((d, i) => ({
+          date: d.date,
+          royalty: ["-0.3000", "0.1", "0.2"][i]!,
+        })),
+      },
+    };
+    const points = buildDailyProfitPoints(exact, "all");
+    expect(points[0]?.profit).toBe(-0.3);
+    expect(points[2]?.cumulative).toBe(0);
+  });
   it("switches royalty basis, daily profit, and cumulative profit together", () => {
     render(<KdpDailyProfitChart data={DATA} />);
 

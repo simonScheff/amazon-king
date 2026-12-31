@@ -1,17 +1,13 @@
 import type { ReportSpec, SpReportTypeId } from "@amazon-king/amazon-ads";
-import { buildReportSpecFingerprint } from "@amazon-king/database";
+import { buildReportSpecFingerprint, coverage } from "@amazon-king/database";
 
 /**
  * The four Sponsored Products report families synced by metrics_sync
  * (plan §8). Placement reporting is out of MVP scope — no stable daily
  * import path exists yet, so no spec is built for it.
  */
-export const REPORT_FAMILIES = [
-  "spCampaigns",
-  "spTargeting",
-  "spSearchTerm",
-  "spAdvertisedProduct",
-] as const satisfies readonly SpReportTypeId[];
+export const REPORT_FAMILIES =
+  coverage.families satisfies readonly SpReportTypeId[];
 
 export type ReportFamily = (typeof REPORT_FAMILIES)[number];
 

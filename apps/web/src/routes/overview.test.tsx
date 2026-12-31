@@ -68,6 +68,9 @@ const dailyProfit = {
   daily: [
     {
       date: "2026-08-20",
+      spendStatus: "complete" as const,
+      missingSpendMarkets: [],
+      missingRoyaltyMarkets: [],
       adSpend: "10.0000",
       adRoyalty: "6.8000",
       organicRoyalty: "1.2000",
@@ -362,6 +365,31 @@ describe("OverviewPage sync status", () => {
     expect(screen.queryByText("profile-us")).toBeNull();
   });
 
+  it("does not show a newer metric as proof of complete historical coverage", () => {
+    mocks.freshnessProfiles = [
+      {
+        ...metricsRow,
+        completeThrough: "2026-12-18",
+        coverage: {
+          start: "2026-11-01",
+          end: "2026-12-30",
+          latestMetricDate: "2026-12-30",
+          revision: "42",
+          active: true,
+          repair: "running",
+          missing: [
+            { start: "2026-12-19", end: "2026-12-29", family: "spCampaigns" },
+          ],
+        },
+      },
+    ];
+    render(<OverviewPage />);
+    expect(screen.getByText("Recovering reports")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Missing Dec 19, 2026 – Dec 29, 2026/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("up to date")).toBeNull();
+  });
   it("shows up to date when metrics are complete through yesterday", () => {
     mocks.freshnessProfiles = [{ ...metricsRow, completeThrough: yesterday }];
     render(<OverviewPage />);

@@ -122,13 +122,13 @@ settings-level writes: CSRF + WRITE rate limit, no recent-auth gate, no Amazon
 call; the audit trail is `kdp.royalty_import.create/apply` plus one
 `books.economics` event per applied row.
 
-A new (non-replayed) import also populates the phase-2 history table:
-verbatim `kdp_sale_transactions`, with catalog ids whenever the ASIN link
-resolves even if the group is skipped for a currency mismatch. The merge is
-additive — rows identical to an incoming one are replaced, everything else is
-left alone — because every KDP file carries a tail of previous-month orders
-and must never destroy another import's data (the 2026-08-29 incident: the
-old delete-covered-months model wiped July when the August file arrived).
+Every upload reconciles `kdp_sale_transactions`, including replays that
+return an existing batch. Match by workspace, book identifier, marketplace,
+format, order and posting dates, currency and both types. Replace just the
+matching groups with every incoming row, even when quantities or royalties
+fall. Replaying an older file can therefore reverse a correction. Unrelated
+sales survive. Catalog links are resolved even for skipped suggestions.
+The batch, history and audit event share one workspace transaction.
 The batch also stores the normalized report rows (`kdp_royalty_imports.rows`)
 so the history can be rebuilt without the original file
 (`scripts/rebuild-kdp-history.ts`). Monthly aggregates are not stored: they
@@ -163,10 +163,14 @@ returns `ratesAvailable: false`, partial coverage a 409
 `FX_RATES_INCOMPLETE`. A specific country scopes both sides to that market
 (KDP side by report marketplace strings) and answers in native currency via
 `dailySeries`/`overviewRoyaltySeries`/`listKdpDailyRoyaltyNative`, with 409
-`MIXED_CURRENCY` if currencies disagree. Days are zero-filled over the range,
-capped at today, but KDP figures exist only where an import period covers the
-date (`listKdpImportPeriods`); uncovered days are null, not zero-royalty
-losses. No overlapping import gives `kdpImported: false`.
+`MIXED_CURRENCY` if currencies disagree. Only covered days can have zero spend.
+`spendStatus` distinguishes completed, missing and pending inputs. Missing
+campaign reports in any selected market null the whole day's spend and
+profit. Missing advertised-product reports null the estimated royalty.
+Keep KDP figures where an import period covers the date
+(`listKdpImportPeriods`). Summary `missingAdDays` covers the selected range.
+Metrics freshness reports gaps by family for 60 complete UTC days and
+separates the latest metric row from continuous coverage. No overlapping import gives `kdpImported: false`.
 
 ## Campaign creation
 

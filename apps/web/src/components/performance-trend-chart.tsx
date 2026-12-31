@@ -210,7 +210,7 @@ export function PerformanceTrendChart({
       const previous = data[index - 1];
       if (next) {
         profitableBands.push({ x1: point.date, x2: next.date });
-      } else if (previous) {
+      } else if (previous && profitableBands.at(-1)?.x2 !== point.date) {
         profitableBands.push({ x1: previous.date, x2: point.date });
       }
     });

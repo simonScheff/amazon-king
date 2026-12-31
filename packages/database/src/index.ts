@@ -24,3 +24,4 @@ export * as exclusions from "./repositories/exclusions.js";
 export * as kdpRoyaltyImports from "./repositories/kdp-royalty-imports.js";
 export * as kdpSales from "./repositories/kdp-sales.js";
 export * as changeDrafts from "./change-drafts.js";
+export * as coverage from "./repositories/coverage.js";

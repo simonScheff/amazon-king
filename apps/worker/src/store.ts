@@ -1,4 +1,5 @@
 import {
+  coverage,
   metrics,
   profiles as profilesRepo,
   reports as reportsRepo,
@@ -12,6 +13,7 @@ import {
   enqueue as queueEnqueue,
   buildReportSpecFingerprint,
 } from "@amazon-king/database";
+import { nextBackfill, type Scan, type Backfill } from "./backfill.js";
 import type { Db, Pool } from "@amazon-king/database";
 import type { ProfileDirectoryEntry } from "@amazon-king/amazon-ads";
 import type {
@@ -228,6 +230,8 @@ export interface WorkerStore {
 
   // --- profiles / gateway directory ---
   getProfile(profilePk: string): Promise<ProfileRecord | null>;
+  /** Reserve a missing range, or revalidate a claim without enqueueing. */
+  planBackfill(profile: ProfileRecord, scan: Scan): Promise<Backfill | null>;
   listEnabledProfiles(): Promise<ProfileRecord[]>;
   insertDiscoveredProfile(input: {
     connectionId: string;
@@ -518,6 +522,31 @@ export function createDbStore(pool: Pool): WorkerStore {
         : null;
     },
 
+    async planBackfill(profile, scan) {
+      return withTransaction(pool, async (client) => {
+        const locked = await client.query(
+          `select p.id from amazon_profiles p join amazon_connections c on p.connection_id=c.id
+          where p.id=$1 and c.workspace_id=$2 and p.enabled and c.status='connected'
+          for update of p`,
+          [profile.id, profile.workspaceId],
+        );
+        if (!locked.rowCount) return null;
+        const start = coverage.shift(scan.today, -coverage.historyDays);
+        const [status] = await coverage.load(
+          client,
+          profile.workspaceId,
+          [profile.id],
+          start,
+          coverage.shift(scan.today, -1),
+        );
+        if (!status || status.from === null) return null;
+        const jobs = await coverage.reservations(client, [profile.id], start);
+        const repair = nextBackfill(status, jobs, scan);
+        if (repair && !scan.claim)
+          await queueEnqueue(client, "metrics_backfill", repair);
+        return repair;
+      });
+    },
     async listEnabledProfiles() {
       const result = await db.query<{
         id: string;

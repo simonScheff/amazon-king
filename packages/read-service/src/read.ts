@@ -43,7 +43,7 @@ import {
   recommendations,
   reports,
   structure,
-  type Db,
+  type Pool,
 } from "@amazon-king/database";
 import { z } from "zod";
 import {
@@ -55,6 +55,7 @@ import {
 } from "./date-ranges.js";
 import { ApiError, conflict, notFound } from "./errors.js";
 import { getKdpHistory, listKdpTransactions } from "./kdp-history.js";
+import { freshness, missingDays } from "./coverage.js";
 import { getKdpDailyProfit } from "./daily-profit.js";
 import { getSpendBreakdown, getSpendTree } from "./spend.js";
 import {
@@ -85,7 +86,7 @@ import type {
 /** Read-side service: dashboard, profiles, campaigns, books, recommendations. */
 
 export interface ReadServiceDeps {
-  db: Db;
+  db: Pool;
   config: ReadServiceConfig;
   logger: ReadServiceLogger;
   now?: () => Date;
@@ -518,6 +519,15 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
     }
 
     const profilePks = enabled.map((p) => p.id);
+    const missingAdDays = await missingDays(
+      db,
+      workspaceId,
+      profilePks,
+      start,
+      end,
+      isoDay(now()),
+      bookPks,
+    );
     const [
       current,
       previousWindow,
@@ -697,6 +707,7 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
         },
       },
       economicsMissing,
+      missingAdDays,
       dataCurrentThrough: `${lastDataDate ?? start}T00:00:00.000Z`,
       writesDisabled,
       daily,
@@ -891,6 +902,15 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
         (p) => p.enabled && p.countryCode === countryCode,
       );
 
+      const missingAdDays = await missingDays(
+        db,
+        workspaceId,
+        enabled.map((p) => p.id),
+        start,
+        end,
+        isoDay(now()),
+        bookPks,
+      );
       async function aggregateWindow(windowStart: string, windowEnd: string) {
         let currency: string | null = null;
         let impressions = 0;
@@ -1129,6 +1149,7 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
           },
         },
         economicsMissing,
+        missingAdDays,
         dataCurrentThrough: `${lastDataDate ?? start}T00:00:00.000Z`,
         writesDisabled:
           config.killSwitch || enabled.every((p) => !p.writeEnabled),
@@ -2738,17 +2759,37 @@ export function createReadService(deps: ReadServiceDeps): ReadService {
         dashboard.dataFreshnessByWorkspace(db, workspaceId),
         fx.getFxSyncStatus(db),
       ]);
+      const status = await freshness(
+        db,
+        workspaceId,
+        rows.filter((r) => r.dataset === "metrics").map((r) => r.profilePk),
+        isoDay(now()),
+      );
       return {
-        profiles: rows.map((row) => ({
-          profileId: row.amazonProfileId,
-          countryCode: row.countryCode,
-          dataset: row.dataset,
-          lastSuccessAt: row.lastSuccessAt
-            ? isoDateTime(row.lastSuccessAt)
-            : null,
-          completeThrough: row.completeThrough,
-          hasCampaigns: row.hasCampaigns,
-        })),
+        profiles: rows.map((row) => {
+          const metrics =
+            row.dataset === "metrics" ? status.get(row.profilePk) : undefined;
+          return {
+            profileId: row.amazonProfileId,
+            countryCode: row.countryCode,
+            dataset: row.dataset,
+            lastSuccessAt: row.lastSuccessAt
+              ? isoDateTime(row.lastSuccessAt)
+              : null,
+            completeThrough: metrics
+              ? metrics.completeThrough
+              : row.completeThrough,
+            ...(metrics
+              ? {
+                  coverage: {
+                    ...metrics.details,
+                    latestMetricDate: row.completeThrough,
+                  },
+                }
+              : {}),
+            hasCampaigns: row.hasCampaigns,
+          };
+        }),
         fxRates: toContractFxRatesStatus(fxStatus, now()),
       };
     },

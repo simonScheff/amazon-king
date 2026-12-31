@@ -114,7 +114,7 @@ export async function claim(
        where status = 'pending'
          and run_at <= now()
          and type = any($1::text[])
-       order by run_at
+       order by (type = 'metrics_backfill'), run_at, id
        limit 1
        for update skip locked`,
       [types],

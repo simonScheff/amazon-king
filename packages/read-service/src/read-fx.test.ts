@@ -90,6 +90,40 @@ function seedTwoCurrencyFacts(db: FakeDb): void {
   }
 }
 
+it("reports gaps even when yesterday is present and advances through empty imports", async () => {
+  const { db, service } = setup(new Date("2026-12-31T14:00Z"));
+  seedFridayRates(db);
+  for (const id of ["profile-us", "profile-de"]) {
+    db.seedCoverage(id, "2026-11-01", "2026-12-18");
+    db.seedCoverage(id, "2026-12-30", "2026-12-30");
+    db.seedCampaignMetric({
+      profile_id: id,
+      metric_date: "2026-12-30",
+      cost: "1.0000",
+    });
+  }
+  const status = async () =>
+    (await service.dataFreshness("1")).profiles.find(
+      (p) => p.dataset === "metrics" && p.countryCode === "US",
+    )!;
+  const initial = await status();
+  expect(initial.completeThrough).toBe("2026-12-18");
+  expect(initial.coverage?.latestMetricDate).toBe("2026-12-30");
+  expect(initial.coverage?.missing).toContainEqual({
+    start: "2026-12-19",
+    end: "2026-12-29",
+    family: "spCampaigns",
+  });
+  const summary = await service.dashboardSummary("1", 30, "all");
+  expect(summary.missingAdDays).toHaveLength(11);
+  db.seedCoverage("profile-us", "2026-12-19", "2026-12-29");
+  const after = await status();
+  expect(after.completeThrough).toBe("2026-12-30");
+  expect(after.coverage?.revision).not.toBe(initial.coverage?.revision);
+  expect((await service.dashboardSummary("1", 30, "US")).missingAdDays).toEqual(
+    [],
+  );
+});
 describe("dashboard summary with country=all", () => {
   it("converts every market per fact date into the display currency", async () => {
     const { db, service } = setup();

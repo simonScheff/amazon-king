@@ -90,6 +90,31 @@ Date handling:
   still runs as a single unit and recommendations chain only after every
   chunk lands.
 
+### Missing reports and automatic recovery
+
+Each scheduler tick checks the last **60 complete UTC days** for enabled,
+connected profiles after queuing regular work. It merges completed
+`report_jobs` ranges separately for each profile and report family. A
+completed report counts even when it contained no rows or another family
+failed. A newer metric row cannot close an older gap. Dates known to precede
+the relevant campaigns are skipped unless historical activity contradicts
+the start dates.
+
+The worker subtracts queued and running imports, including delayed retries,
+recent-window jobs and manual syncs. It locks the profile while reserving
+at most one `metrics_backfill` job. The oldest consecutive dates with the
+same missing families go first, up to 31 days per request. The worker gives
+other ready jobs priority, checks coverage and connection state again at
+claim time, and releases the lock before requesting reports. A slow report
+already in progress can still delay another job.
+
+Repairs use the regular validation, retry and upsert path. Empty reports do
+not delete existing facts. A terminal repair failure blocks automatic
+requeueing of the affected dates and families. Ordinary imports and **Sync
+now** remain available. A `backfill` run neither triggers recommendations
+nor advances their freshness check. A regular run can still pass that check
+with older gaps, so review the relevant dates before approving changes.
+
 ### Spec fingerprints and dedupe
 
 For each chunk, one spec is built per report family — `spCampaigns`,

@@ -3,11 +3,9 @@ import { fxRateJoins, royaltyCopies } from "./dashboard.js";
 
 /**
  * KDP sales history: verbatim per-transaction rows populated from KDP royalty
- * imports, plus read-time derivations over them. Imports are additive
- * (migration 0022): a KDP report is royalty-month scoped and every file
- * carries a tail of previous-month orders, so no import ever deletes another
- * file's data — mergeKdpSaleTransactions replaces only rows identical to the
- * incoming ones. The monthly aggregates feeding /kdp-history are derived at
+ * imports, plus read-time derivations over them. Each upload supersedes
+ * just the sale groups it contains, even for orders from a prior month.
+ * The monthly aggregates feeding /kdp-history are derived at
  * read time from the transactions (single-owner scale: ~50 rows/month), so
  * there is no stored copy that can diverge. Months are KDP report months —
  * grouped by royalty_date, matching the KDP dashboard's own display.
@@ -155,80 +153,70 @@ export interface KdpSaleTransactionInput {
 }
 
 /**
- * Merge a report's transactions into the stored set: rows identical to an
- * incoming row (on every report field — asin, marketplace, both dates,
- * royalty/transaction type, units, royalty, currency, format) are deleted
- * first, then the incoming rows are inserted. True duplicates inside one
- * file (two identical one-copy sales) survive with their multiplicity, and
- * rows no other file reported are never touched — so overlapping files merge
- * instead of destroying each other's previous-month tails, and re-importing
- * a file is always a no-op.
+ * Replace only the groups present in this upload. KDP revises both the
+ * quantity and amount, so neither identifies a sale group. Insert every
+ * incoming row, including identical one-copy sales in the same workbook.
+ * With no ASIN or ISBN, retain exact matching to avoid merging across books.
  */
 export async function mergeKdpSaleTransactions(
   db: Db,
   rows: KdpSaleTransactionInput[],
 ): Promise<void> {
-  if (rows.length === 0) {
-    return;
+  if (rows.length === 0) return;
+  const { workspaceId, importId } = rows[0]!;
+  if (
+    rows.some(
+      (row) => row.workspaceId !== workspaceId || row.importId !== importId,
+    )
+  ) {
+    throw new Error("KDP sale rows must belong to one workspace and import");
   }
-  const workspaceId = rows[0]!.workspaceId;
+  const incoming = rows.map((row) => ({
+    book_id: row.bookId,
+    profile_id: row.profileId,
+    asin: row.asin,
+    marketplace: row.marketplace,
+    format: row.format,
+    royalty_type: row.royaltyType,
+    transaction_type: row.transactionType,
+    order_date: row.orderDate,
+    royalty_date: row.royaltyDate,
+    net_units: row.netUnits,
+    royalty: row.royalty,
+    currency: row.currency,
+  }));
+
   await db.query(
-    `delete from kdp_sale_transactions t
-     using unnest(
-       $2::text[], $3::text[], $4::date[], $5::date[], $6::text[],
-       $7::text[], $8::integer[], $9::numeric[], $10::text[], $11::text[]
-     ) as m(asin, marketplace, order_date, royalty_date, royalty_type,
-            transaction_type, net_units, royalty, currency, format)
-     where t.workspace_id = $1
-       and t.asin = m.asin
-       and t.marketplace = m.marketplace
-       and t.order_date = m.order_date
-       and t.royalty_date = m.royalty_date
-       and t.royalty_type = m.royalty_type
-       and t.transaction_type = m.transaction_type
-       and t.net_units = m.net_units
-       and t.royalty = m.royalty
-       and t.currency = m.currency
-       and t.format = m.format`,
-    [
-      workspaceId,
-      rows.map((row) => row.asin),
-      rows.map((row) => row.marketplace),
-      rows.map((row) => row.orderDate),
-      rows.map((row) => row.royaltyDate),
-      rows.map((row) => row.royaltyType),
-      rows.map((row) => row.transactionType),
-      rows.map((row) => row.netUnits),
-      rows.map((row) => row.royalty),
-      rows.map((row) => row.currency),
-      rows.map((row) => row.format),
-    ],
+    `with incoming as (
+       select * from jsonb_to_recordset($3::jsonb) as r(
+         book_id bigint, profile_id bigint, asin text, marketplace text,
+         format text, royalty_type text, transaction_type text,
+         order_date date, royalty_date date, net_units integer,
+         royalty numeric(19,4), currency char(3)
+       )
+     ), replaced as (
+       delete from kdp_sale_transactions t using incoming m
+       where t.workspace_id = $1
+         and t.asin = m.asin
+         and t.marketplace = m.marketplace
+         and t.order_date = m.order_date
+         and t.royalty_date = m.royalty_date
+         and t.royalty_type = m.royalty_type
+         and t.transaction_type = m.transaction_type
+         and t.currency = m.currency
+         and t.format = m.format
+         and (m.asin <> '' or (t.net_units = m.net_units and t.royalty = m.royalty))
+     )
+     insert into kdp_sale_transactions
+       (workspace_id, import_id, book_id, profile_id, asin, marketplace,
+        format, royalty_type, transaction_type, order_date, royalty_date,
+        net_units, royalty, currency)
+     select $1, $2, book_id, profile_id, asin, marketplace,
+            format, royalty_type, transaction_type, order_date, royalty_date,
+            net_units, royalty, currency
+     from incoming`,
+    [workspaceId, importId, JSON.stringify(incoming)],
   );
-  for (const row of rows) {
-    await db.query(
-      `insert into kdp_sale_transactions
-         (workspace_id, import_id, book_id, profile_id, asin, marketplace,
-          format, royalty_type, transaction_type, order_date, royalty_date,
-          net_units, royalty, currency)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-      [
-        row.workspaceId,
-        row.importId,
-        row.bookId,
-        row.profileId,
-        row.asin,
-        row.marketplace,
-        row.format,
-        row.royaltyType,
-        row.transactionType,
-        row.orderDate,
-        row.royaltyDate,
-        row.netUnits,
-        row.royalty,
-        row.currency,
-      ],
-    );
-  }
 }
 
 export interface KdpSaleTransactionFilter {

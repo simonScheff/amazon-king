@@ -2,10 +2,9 @@
  * Rebuild the KDP sales history (kdp_sale_transactions) from the normalized
  * report rows stored on each kdp_royalty_imports batch (migration 0022), so a
  * damaged or stale history can be reconstructed without the original xlsx
- * files. Imports are additive (mergeKdpSaleTransactions), so the rebuild is a
- * deterministic wipe + replay of every stored batch, oldest first; monthly
- * aggregates and the sales mix are derived from the transactions at read
- * time and need no rebuilding themselves.
+ * files. Replay each batch in order of its last history update, in the same
+ * workspace transaction used by uploads. Monthly aggregates and the sales
+ * mix are derived at read time.
  *
  * Batches imported before the rows column existed carry no payload — they
  * are listed at the end and become rebuildable only by re-uploading the file.
@@ -51,44 +50,68 @@ try {
     process.exit(1);
   }
 
-  const [batches, profileList, linkList] = await Promise.all([
-    kdpRoyaltyImports.listKdpRoyaltyImportPayloads(pool, workspaceId),
-    profiles.listProfilesByWorkspace(pool, workspaceId),
-    books.listBookLinksByWorkspace(pool, workspaceId),
-  ]);
-  const replayable = batches.filter((batch) => batch.rows.length > 0);
-  const missing = batches.filter((batch) => batch.rows.length === 0);
-  if (replayable.length === 0) {
-    console.error(
-      "No import batch has stored rows to replay — re-upload a KDP report first",
-    );
-    process.exit(1);
-  }
-
-  const wiped = await pool.query(
-    `delete from kdp_sale_transactions where workspace_id = $1`,
-    [workspaceId],
-  );
-
-  let replayed = 0;
-  for (const batch of replayable) {
-    const rows = kdpRoyaltyRowSchema.array().parse(batch.rows);
-    const links = resolveKdpTransactionLinks(profileList, linkList, rows);
-    await kdpSales.mergeKdpSaleTransactions(
+  const { wiped, replayed, replayable, stored, missing } =
+    await kdpRoyaltyImports.withKdpHistoryTransaction(
       pool,
-      toKdpTransactionInputs(workspaceId, batch.id, rows, links),
-    );
-    replayed += rows.length;
-    console.log(
-      `replayed import ${batch.id} (${batch.fileName}): ${rows.length} rows`,
-    );
-  }
+      workspaceId,
+      async (db) => {
+        const batches = await kdpRoyaltyImports.listKdpRoyaltyImportPayloads(
+          db,
+          workspaceId,
+        );
+        const profileList = await profiles.listProfilesByWorkspace(
+          db,
+          workspaceId,
+        );
+        const linkList = await books.listBookLinksByWorkspace(db, workspaceId);
+        const replayable = batches.filter((batch) => batch.rows.length > 0);
+        const missing = batches.filter((batch) => batch.rows.length === 0);
+        if (replayable.length === 0) {
+          throw new Error(
+            "No import batch has stored rows to replay — re-upload a KDP report first",
+          );
+        }
 
-  const stored = await pool.query<{ total: string }>(
-    `select count(*)::int as total from kdp_sale_transactions
-     where workspace_id = $1`,
-    [workspaceId],
-  );
+        if (missing.length > 0) {
+          const linked = await db.query(
+            `select 1 from kdp_sale_transactions
+             where workspace_id = $1 and import_id = any($2::bigint[]) limit 1`,
+            [workspaceId, missing.map((batch) => batch.id)],
+          );
+          if (linked.rows.length) {
+            throw new Error(
+              "Stored sales still depend on missing report rows. Re-upload those KDP reports before rebuilding.",
+            );
+          }
+        }
+
+        const wiped = await db.query(
+          `delete from kdp_sale_transactions where workspace_id = $1`,
+          [workspaceId],
+        );
+
+        let replayed = 0;
+        for (const batch of replayable) {
+          const rows = kdpRoyaltyRowSchema.array().parse(batch.rows);
+          const links = resolveKdpTransactionLinks(profileList, linkList, rows);
+          await kdpSales.mergeKdpSaleTransactions(
+            db,
+            toKdpTransactionInputs(workspaceId, batch.id, rows, links),
+          );
+          replayed += rows.length;
+          console.log(
+            `replayed import ${batch.id} (${batch.fileName}): ${rows.length} rows`,
+          );
+        }
+
+        const stored = await db.query<{ total: string }>(
+          `select count(*)::int as total from kdp_sale_transactions
+           where workspace_id = $1`,
+          [workspaceId],
+        );
+        return { wiped, replayed, replayable, stored, missing };
+      },
+    );
   console.log(
     `wiped ${wiped.rowCount ?? 0} transactions, replayed ${replayed} rows ` +
       `from ${replayable.length} imports — ${stored.rows[0]?.total ?? "?"} stored now`,

@@ -1,4 +1,5 @@
-import type { Db } from "../db.js";
+import type { Db, Pool } from "../db.js";
+import { withTransaction } from "../pool.js";
 
 /**
  * KDP royalty import batches (migration 0019). Each row is one uploaded
@@ -8,6 +9,21 @@ import type { Db } from "../db.js";
  * be rebuilt from the database alone — batches predating that column carry
  * an empty array and become rebuildable only by re-uploading the file.
  */
+
+/** Serialize uploads and rebuilds so overlapping replacements cannot interleave. */
+export async function withKdpHistoryTransaction<T>(
+  pool: Pool,
+  workspaceId: string,
+  run: (db: Db) => Promise<T>,
+): Promise<T> {
+  return withTransaction(pool, async (client) => {
+    await client.query(
+      `select pg_advisory_xact_lock(hashtextextended($1, 0))`,
+      [`kdp-history:${workspaceId}`],
+    );
+    return run(client);
+  });
+}
 
 export interface KdpRoyaltyImport {
   id: string;
@@ -101,7 +117,15 @@ export async function insertKdpRoyaltyImport(
      where workspace_id = $1 and payload_sha256 = $2`,
     [input.workspaceId, input.payloadSha256],
   );
-  return { import: toImport(existing.rows[0]!), created: false };
+  const batch = toImport(existing.rows[0]!);
+  // Uploads from before migration 0022 had no rebuild payload. The matching
+  // fingerprint lets a replay fill that gap without resetting applied_at.
+  await db.query(
+    `update kdp_royalty_imports set rows = $3::jsonb
+     where workspace_id = $1 and id = $2 and rows = '[]'::jsonb`,
+    [input.workspaceId, batch.id, JSON.stringify(input.rows)],
+  );
+  return { import: batch, created: false };
 }
 
 /** Fetch one batch, scoped to the workspace so foreign ids are invisible. */
@@ -181,7 +205,10 @@ export interface KdpRoyaltyImportPayload {
 }
 
 /**
- * Every batch's stored report rows, oldest first — the input of
+ * Replay each batch at its last history update. A → B → A is equivalent
+ * to B → A because each upload supplies the full group. Older audit events
+ * lack historyReconciled and replays then left history alone, so keep the
+ * original creation order for those batches. Used by
  * scripts/rebuild-kdp-history.ts. Not part of the API surface; the rows can
  * be large (up to 20k per batch) and never leave the backend.
  */
@@ -195,10 +222,19 @@ export async function listKdpRoyaltyImportPayloads(
     rows: unknown[];
     created_at: string;
   }>(
-    `select id, file_name, rows, created_at
-     from kdp_royalty_imports
-     where workspace_id = $1
-     order by created_at asc, id asc`,
+    `select i.id, i.file_name, i.rows, i.created_at
+     from kdp_royalty_imports i
+     left join (
+       select entity_id, max(id) as last_upload
+       from audit_events
+       where workspace_id = $1
+         and event = 'kdp.royalty_import.create'
+         and entity_type = 'kdp_royalty_import'
+         and details @> '{"historyReconciled": true}'::jsonb
+       group by entity_id
+     ) a on a.entity_id = i.id::text
+     where i.workspace_id = $1
+     order by a.last_upload asc nulls first, i.created_at, i.id`,
     [workspaceId],
   );
   return result.rows.map((row) => ({

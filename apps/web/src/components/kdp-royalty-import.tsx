@@ -49,7 +49,7 @@ function useKdpImport(onImported: (batch: KdpRoyaltyImport) => void) {
         onSuccess: (batch) => {
           if (batch.alreadyExisted) {
             toast(
-              "This file was already imported — showing the existing batch",
+              "Matching sales refreshed. The original import and its approval status are unchanged.",
             );
           }
           onImported(batch);
